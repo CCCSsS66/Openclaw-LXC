@@ -2173,7 +2173,7 @@ jobs:
             echo "error: /usr/local/bin/clawm must point to /usr/local/sbin/openclaw-manager" >&2
             exit 1
           fi
-          sudo test -x "$VERIFY_DIR/usr/local/bin/clawm"
+          sudo test -L "$VERIFY_DIR/usr/local/bin/clawm"
           sudo test -x "$VERIFY_DIR/usr/bin/openclaw"
           sudo test -x "$VERIFY_DIR/usr/bin/chromium"
           sudo test -x "$VERIFY_DIR/usr/bin/whiptail"
