@@ -3,22 +3,28 @@ name: Build OpenClaw LXC Debian 13 Template
 ##############################################################################
 # OpenClaw Debian 13 LXC template (Proxmox VE)
 #
-# Contract baseline: current official documentation, reviewed 2026-11-21
+# Contract baseline: current official documentation, reviewed 2026-12-19
 #   https://docs.openclaw.ai/install
 #   https://docs.openclaw.ai/install/node
+#   https://docs.openclaw.ai/install/node-compatibility
 #   https://docs.openclaw.ai/platforms/linux
 #   https://docs.openclaw.ai/gateway
 #   https://docs.openclaw.ai/gateway/health
 #   https://docs.openclaw.ai/gateway/config-gateway
 #   https://docs.openclaw.ai/cli/gateway/service
 #   https://docs.openclaw.ai/install/updating/update-methods
+#   https://docs.openclaw.ai/tools/browser
+#   https://docs.openclaw.ai/tools/browser/configuration
+#   https://docs.openclaw.ai/tools/browser/setup
+#   https://docs.openclaw.ai/tools/browser/troubleshooting
+#   https://docs.openclaw.ai/tools/permission-modes
 #
 # What this workflow does
 #   [1/10] install host build dependencies and current Debian bootstrap tools
 #   [2/10] generate the in-container manager and installer
 #   [3/10] debootstrap Debian 13 (trixie) amd64 minbase
 #   [4/10] mount proc/sys/dev and provide build DNS
-#   [5/10] install Debian packages, Node.js 24 LTS and openclaw@<exact>
+#   [5/10] install broad Debian CLI toolkit, Chromium, Node.js 24 LTS and openclaw@<exact>
 #   [6/10] enable and verify the systemd units
 #   [7/10] exercise first boot, reset instance state, run isolated probes
 #   [8/10] clean, package, checksum and extraction-verify the rootfs
@@ -27,15 +33,20 @@ name: Build OpenClaw LXC Debian 13 Template
 #
 # Runtime contract
 #   * Debian 13 trixie, amd64, systemd.
-#   * Node 24 LTS from NodeSource; require the documented security floor
-#     24.22.1+ (or 26.12.1+ if the 24.x line moves).
+#   * Node 24 LTS from NodeSource. Official support is >=24.16.0 <25 or
+#     >=26.1.0; Node 24.24.0+ and 26.15.1+ are the documented security
+#     recommendation (Node 26 before 26.15.1 is affected by CVE-2026-143945).
+#     This build refuses anything below the documented security floor.
 #   * npm global install exactly as documented:
 #       npm install -g openclaw@<version> --allow-scripts=openclaw
 #     on npm 11.16+/12; omit --allow-scripts on npm 11.15 and earlier.
-#   * Gateway runs as the unprivileged "openclaw" account under a hand-written
-#     system unit. The docs state that a system unit without User= runs as
-#     root, and that running the Gateway and its agent commands as root is
-#     unsupported for this setup.
+#   * Everything, including the Gateway and all agent/CLI commands, runs as
+#     root by explicit template contract. No "openclaw" account is created and
+#     openclaw-gateway.service has no User=/Group=. Upstream docs state that a
+#     root Gateway/agent setup is unsafe and unsupported for production; this
+#     template intentionally follows the operator's root-only requirement, so
+#     keep the container isolated. State and config live in /root/.openclaw
+#     with HOME=/root.
 #   * Unit policy follows the documented Linux sample: Restart=always,
 #     RestartSec=5, RestartPreventExitStatus=78, TimeoutStartSec=30,
 #     TimeoutStopSec=330, SuccessExitStatus=0 143, OOMPolicy=continue,
@@ -46,14 +57,45 @@ name: Build OpenClaw LXC Debian 13 Template
 #     and performs npm-based updates itself.
 #   * Config uses only documented keys: gateway.mode=local, gateway.bind=lan,
 #     gateway.auth.mode=token with ${OPENCLAW_GATEWAY_TOKEN} substitution,
-#     agents.defaults.workspace, tools.profile=full and tools.exec.mode=auto.
+#     agents.defaults.workspace, tools.profile=full, tools.exec.host=gateway,
+#     tools.exec.mode=auto, plugins.entries.browser.enabled=true, browser.enabled=true,
+#     browser.executablePath=/usr/bin/chromium, browser.headless=true,
+#     browser.noSandbox=true (required because the Gateway runs as root), and
+#     browser.extraArgs=["--disable-dev-shm-usage"] for container /dev/shm.
 #     controlUi.allowedOrigins is intentionally unset: current docs accept
 #     private same-origin LAN loads and document allowedOrigins as an override.
+#   * Network policy is static IPv4 only, configured manually in Proxmox VE.
+#     No DHCP client package or binary is installed; the template ships
+#     /etc/network/interfaces with eth0 inet manual, and Proxmox rewrites that
+#     file from the CT network config on start. Do not use ip=dhcp. IPv6 and
+#     SLAAC are disabled at boot via
+#     /etc/sysctl.d/99-openclaw-disable-ipv6.conf (disable_ipv6=1,
+#     accept_ra=0, autoconf=0 and router_solicitations=0 for all/default/lo).
+#     systemd-networkd is masked. /etc/hosts contains only IPv4 loopback
+#     entries and /etc/resolv.conf ships IPv4-only. Configure a static IPv4
+#     address/gateway in Proxmox VE, leave IPv6 unset (no ip6/gw6 or blank
+#     Static), and set PVE DNS to IPv4-only nameservers.
+#   * The image includes a large Debian 13 CLI toolkit: wget/curl/aria2/httpie,
+#     SSH/network diagnostics, archive tools, editors/shells, monitoring,
+#     compilers/build tools, Python, SQLite, document/PDF tools, search tools,
+#     whiptail and CJK/emoji fonts.
+#   * Typing 'clawm' opens the whiptail-based interactive management panel
+#     (openclaw-manager panel). It provides status, access URL/token, one-time
+#     dashboard pairing, Gateway start/stop/restart, live logs, device pairing
+#     management (list/approve/reject/remove/rename), configure, onboard,
+#     doctor, verified backup and update with rollback. The openclaw-*
+#     shortcuts remain available for non-interactive and scripted use.
+#   * Debian 13's "chromium" package is a real Chromium build (not Ubuntu's
+#     snap wrapper), with fonts installed for headless page rendering. No
+#     Playwright browser download is required.
+#   * No manager policy or approvals switching commands are shipped; permission
+#     modes use documented config/CLI or the Control UI session picker.
 #   * Probes: /healthz (liveness), /startupz (startup settled), /readyz
-#     (traffic admission). The smoke test requires all three to return 200.
+#     (traffic admission). The smoke test requires all three to return 200 and
+#     verifies that OpenClaw can start Chromium through browser control.
 #   * No Gateway token, model API key, device identity or SQLite state is
 #     baked into the image. The token is generated on first boot into
-#     /home/openclaw/.openclaw/.env (0600), and openclaw.json keeps only the
+#     /root/.openclaw/.env (0600), and openclaw.json keeps only the
 #     ${OPENCLAW_GATEWAY_TOKEN} reference.
 #
 # Artifacts
@@ -73,7 +115,7 @@ name: Build OpenClaw LXC Debian 13 Template
         required: true
         default: "auto"
       openclaw_version:
-        description: "OpenClaw version (latest or exact, e.g. 2026.11.6)"
+        description: "OpenClaw version (latest or exact, e.g. 2026.12.16)"
         required: true
         default: "latest"
 
@@ -249,22 +291,24 @@ jobs:
           # OpenClaw Debian 13 LXC manager
           #
           # Installed at /usr/local/sbin/openclaw-manager and exposed through the
-          # /usr/local/bin/openclaw-* shortcuts. The Gateway itself runs as the
-          # unprivileged "openclaw" account under the openclaw-gateway.service system
-          # unit; this helper runs as root and drops privileges for all OpenClaw CLI
-          # operations.
+          # /usr/local/bin/openclaw-* shortcuts. Running 'clawm' opens the interactive
+          # whiptail management panel (implemented below as 'panel'). Per this
+          # template's contract the Gateway and every OpenClaw CLI operation run
+          # directly as root under openclaw-gateway.service; no "openclaw" account is
+          # created. Upstream docs state that a root Gateway/agent setup is unsafe and
+          # unsupported for production; this is a deliberate operator customization.
           #
           # Reference: https://docs.openclaw.ai/install
           #            https://docs.openclaw.ai/platforms/linux
           #            https://docs.openclaw.ai/gateway
+          #            https://docs.openclaw.ai/tools/browser
           # =============================================================================
           set -Eeuo pipefail
 
           umask 077
 
-          OPENCLAW_USER="openclaw"
-          OPENCLAW_HOME="/home/openclaw"
-          STATE_DIR="$OPENCLAW_HOME/.openclaw"
+          OPENCLAW_HOME="/root"
+          STATE_DIR="/root/.openclaw"
           CONFIG_FILE="$STATE_DIR/openclaw.json"
           ENV_FILE="$STATE_DIR/.env"
           MARKER_FILE="$STATE_DIR/.initialized"
@@ -294,15 +338,15 @@ jobs:
             sed -n 's/^OPENCLAW_GATEWAY_TOKEN=//p' "$ENV_FILE" | tail -n 1
           }
 
-          # Run an OpenClaw CLI command as the service account with the exact state and
-          # config paths used by openclaw-gateway.service.
-          as_openclaw() {
+          # Run an OpenClaw CLI command as root with the exact state and config paths
+          # used by openclaw-gateway.service.
+          run_openclaw() {
             local token
             token="$(read_token)"
             local -a env_args=(
               "HOME=$OPENCLAW_HOME"
-              "USER=$OPENCLAW_USER"
-              "LOGNAME=$OPENCLAW_USER"
+              "USER=root"
+              "LOGNAME=root"
               "PATH=$PATH"
               "LANG=C.UTF-8"
               "OPENCLAW_STATE_DIR=$STATE_DIR"
@@ -313,7 +357,7 @@ jobs:
             )
             [ -n "${TERM:-}" ] && env_args+=("TERM=$TERM")
             [ -n "$token" ] && env_args+=("OPENCLAW_GATEWAY_TOKEN=$token")
-            runuser -u "$OPENCLAW_USER" -- env -i "${env_args[@]}" "$@"
+            env -i "${env_args[@]}" "$@"
           }
 
           installed_version() {
@@ -335,16 +379,17 @@ jobs:
                 awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)"
             fi
             if [ -z "$value" ]; then
-              value="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+              value="$(hostname -I 2>/dev/null | tr ' ' '\n' |
+                grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)"
             fi
             printf '%s' "$value"
           }
 
           ensure_state() {
-            install -d -o "$OPENCLAW_USER" -g "$OPENCLAW_USER" -m 0700 \
+            install -d -o root -g root -m 0700 \
               "$STATE_DIR" "$STATE_DIR/workspace" "$BACKUP_DIR"
             [ -f "$CONFIG_FILE" ] || die "missing config: $CONFIG_FILE"
-            chown "$OPENCLAW_USER:$OPENCLAW_USER" "$CONFIG_FILE"
+            chown root:root "$CONFIG_FILE"
             chmod 600 "$CONFIG_FILE"
           }
 
@@ -376,7 +421,7 @@ jobs:
               if [ -n "$ipv4" ]; then
                 echo "  http://$ipv4:$PORT"
               else
-                echo "  no global IPv4 detected (configure the container network)"
+                echo "  no global IPv4 detected (configure a static IPv4 address in Proxmox VE)"
               fi
               echo
               echo "Gateway token:"
@@ -390,12 +435,12 @@ jobs:
               echo "     owner pairing URL (valid for 10 minutes)."
               echo
               echo "Common commands:"
+              echo "  clawm                open the interactive management panel"
               echo "  openclaw-configure   configure models and API keys"
               echo "  openclaw-status      service, probes, config and recent logs"
               echo "  openclaw-logs        follow Gateway logs"
               echo "  openclaw-restart     restart and wait for readiness"
               echo "  openclaw-update      update OpenClaw (verified backup first)"
-              echo "  openclaw-policy      inspect or change exec permission mode"
               echo
               echo "State directory: $STATE_DIR"
               echo "Workspace:       $STATE_DIR/workspace"
@@ -415,20 +460,20 @@ jobs:
             if [ -z "$token" ]; then
               token="$(openssl rand -hex 32)"
               printf 'OPENCLAW_GATEWAY_TOKEN=%s\n' "$token" >"$ENV_FILE"
-              chown "$OPENCLAW_USER:$OPENCLAW_USER" "$ENV_FILE"
+              chown root:root "$ENV_FILE"
               chmod 600 "$ENV_FILE"
               log "generated a 256-bit Gateway token in $ENV_FILE"
             fi
 
-            chown -R "$OPENCLAW_USER:$OPENCLAW_USER" "$STATE_DIR"
+            chown -R root:root "$STATE_DIR"
             chmod 700 "$STATE_DIR" "$STATE_DIR/workspace"
             chmod 600 "$CONFIG_FILE" "$ENV_FILE"
 
-            as_openclaw "$OPENCLAW_BIN" config validate ||
+            run_openclaw "$OPENCLAW_BIN" config validate ||
               die "config validation failed; fix $CONFIG_FILE before starting the Gateway"
 
             touch "$MARKER_FILE"
-            chown "$OPENCLAW_USER:$OPENCLAW_USER" "$MARKER_FILE"
+            chown root:root "$MARKER_FILE"
             chmod 600 "$MARKER_FILE"
 
             refresh_info
@@ -448,6 +493,21 @@ jobs:
             echo "openclaw: $(installed_version)"
             echo "node:     $(node --version 2>/dev/null || echo unknown)"
             echo "npm:      $(npm --version 2>/dev/null || echo unknown)"
+
+            echo
+            echo "============================================================"
+            echo " Network policy (static IPv4; IPv6/DHCP/SLAAC disabled)"
+            echo "============================================================"
+            for addr in all default lo; do
+              printf 'net.ipv6.conf.%s.disable_ipv6 = %s (accept_ra=%s, autoconf=%s, router_solicitations=%s)\n' \
+                "$addr" \
+                "$(cat "/proc/sys/net/ipv6/conf/$addr/disable_ipv6" 2>/dev/null || echo n/a)" \
+                "$(cat "/proc/sys/net/ipv6/conf/$addr/accept_ra" 2>/dev/null || echo n/a)" \
+                "$(cat "/proc/sys/net/ipv6/conf/$addr/autoconf" 2>/dev/null || echo n/a)" \
+                "$(cat "/proc/sys/net/ipv6/conf/$addr/router_solicitations" 2>/dev/null || echo n/a)"
+            done
+            ip -4 -brief addr show 2>/dev/null || true
+            ip -6 -brief addr show 2>/dev/null || true
 
             echo
             echo "============================================================"
@@ -485,6 +545,8 @@ jobs:
                 controlUi: .gateway.controlUi
               },
               tools: .tools,
+              browser: .browser,
+              plugins: .plugins,
               workspace: .agents.defaults.workspace,
               model: .agents.defaults.model
             }' "$CONFIG_FILE" 2>/dev/null || true
@@ -497,9 +559,16 @@ jobs:
           }
 
           restart_gateway() {
-            systemctl daemon-reload
+            if ! systemctl daemon-reload; then
+              warn "systemctl daemon-reload failed"
+              return 1
+            fi
             systemctl reset-failed "$UNIT" 2>/dev/null || true
-            systemctl restart "$UNIT"
+            if ! systemctl restart "$UNIT"; then
+              warn "could not restart $UNIT"
+              journalctl -u "$UNIT" -n 60 --no-pager || true
+              return 1
+            fi
             if wait_ready 180; then
               log "Gateway is ready"
             else
@@ -534,7 +603,8 @@ jobs:
 
             current="$(installed_version)"
             if [ "$target" = "latest" ]; then
-              target="$(npm view openclaw version)"
+              target="$(npm view openclaw version)" ||
+                die "could not resolve the latest OpenClaw version"
             fi
             [ -n "$target" ] || die "could not resolve the target OpenClaw version"
             if [[ ! "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
@@ -546,15 +616,17 @@ jobs:
             fi
 
             log "updating OpenClaw $current -> $target"
-            install -d -o "$OPENCLAW_USER" -g "$OPENCLAW_USER" -m 0700 "$BACKUP_DIR"
+            install -d -o root -g root -m 0700 "$BACKUP_DIR" ||
+              die "could not create backup directory $BACKUP_DIR; update aborted"
 
             log "creating a verified state backup in $BACKUP_DIR"
-            as_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify \
-              --keep-daily 7 --keep-weekly 4 ||
+            run_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify ||
               die "backup failed; update aborted"
 
             before="$current"
-            systemctl stop "$UNIT"
+            log "stopping $UNIT for the update"
+            systemctl stop "$UNIT" ||
+              die "could not stop $UNIT; update aborted"
 
             if ! npm_install_openclaw "$target"; then
               warn "npm install failed; restarting the previous version"
@@ -562,65 +634,40 @@ jobs:
               die "OpenClaw update failed during npm install"
             fi
 
-            if ! as_openclaw "$OPENCLAW_BIN" doctor --fix --non-interactive; then
+            if ! run_openclaw "$OPENCLAW_BIN" doctor --fix --non-interactive; then
               warn "doctor --fix reported issues; see 'openclaw-doctor --json'"
             fi
 
-            systemctl daemon-reload
-            systemctl start "$UNIT"
-
-            if wait_ready 180; then
-              refresh_info
-              log "OpenClaw updated to $target and the Gateway is ready"
-              return 0
-            fi
-
-            warn "the new version did not become ready; attempting to restore $before"
-            journalctl -u "$UNIT" -n 80 --no-pager || true
-            systemctl stop "$UNIT" || true
-            if npm_install_openclaw "$before"; then
-              systemctl start "$UNIT" || true
-              if wait_ready 120; then
-                warn "rolled back to $before; inspect the failed update before retrying"
+            systemctl daemon-reload || warn "systemctl daemon-reload failed"
+            if ! systemctl start "$UNIT" || ! wait_ready 180; then
+              warn "the new version did not start or become ready; attempting to restore $before"
+              journalctl -u "$UNIT" -n 80 --no-pager || true
+              systemctl stop "$UNIT" || true
+              if npm_install_openclaw "$before"; then
+                systemctl daemon-reload || true
+                systemctl start "$UNIT" || true
+                if wait_ready 120; then
+                  warn "rolled back to $before; inspect the failed update before retrying"
+                else
+                  warn "rollback to $before did not become ready"
+                fi
               else
-                warn "rollback to $before did not become ready"
+                warn "rollback install failed; the Gateway may need manual repair"
               fi
-            else
-              warn "rollback install failed; the Gateway may need manual repair"
-            fi
-            return 1
-          }
-
-          show_policy() {
-            as_openclaw "$OPENCLAW_BIN" exec-policy show
-          }
-
-          set_policy() {
-            local mode="$1"
-            case "$mode" in
-              deny|allowlist|ask|auto|full) ;;
-              *) die "mode must be one of: deny allowlist ask auto full" ;;
-            esac
-
-            as_openclaw "$OPENCLAW_BIN" config set tools.exec.mode "$mode"
-
-            # The official no-prompt posture requires the host approvals document to
-            # agree with tools.exec.mode. See docs.openclaw.ai/tools/permission-modes.
-            if [ "$mode" = "full" ]; then
-              printf '%s\n' \
-                '{ version: 1, defaults: { security: "full", ask: "off", askFallback: "full" } }' |
-                as_openclaw "$OPENCLAW_BIN" approvals set --gateway --stdin ||
-                die "failed to update Gateway-host approvals"
+              return 1
             fi
 
-            restart_gateway
-            log "exec permission mode set to $mode"
+            if ! refresh_info; then
+              warn "OpenClaw updated to $target, but refreshing $INFO_FILE failed"
+            fi
+            log "OpenClaw updated to $target and the Gateway is ready"
+            return 0
           }
 
           show_dashboard() {
             local out="" url ip
             for _ in 1 2 3; do
-              if out="$(as_openclaw "$OPENCLAW_BIN" dashboard --json 2>/dev/null)"; then
+              if out="$(run_openclaw "$OPENCLAW_BIN" dashboard --json --browser-only 2>/dev/null)"; then
                 break
               fi
               out=""
@@ -666,11 +713,11 @@ jobs:
             chmod 600 "$tmp"
 
             rm -rf "$STATE_DIR" "$BACKUP_DIR"
-            install -d -o "$OPENCLAW_USER" -g "$OPENCLAW_USER" -m 0700 \
+            install -d -o root -g root -m 0700 \
               "$STATE_DIR" "$STATE_DIR/workspace"
 
             mv "$tmp" "$CONFIG_FILE"
-            chown "$OPENCLAW_USER:$OPENCLAW_USER" "$CONFIG_FILE"
+            chown root:root "$CONFIG_FILE"
             chmod 600 "$CONFIG_FILE"
             rm -f "$INFO_FILE"
 
@@ -679,6 +726,7 @@ jobs:
 
           smoke_pid=""
           smoke_dir=""
+          smoke_token=""
 
           smoke_cleanup() {
             if [ -n "${smoke_pid:-}" ]; then
@@ -693,10 +741,33 @@ jobs:
               wait "$smoke_pid" 2>/dev/null || true
               smoke_pid=""
             fi
+            if [ -n "${smoke_dir:-}" ]; then
+              # Make sure no Chromium helper outlives the isolated profile directory.
+              pkill -TERM -f -- "$smoke_dir" 2>/dev/null || true
+              sleep 1
+              pkill -KILL -f -- "$smoke_dir" 2>/dev/null || true
+            fi
             if [ -n "${smoke_dir:-}" ] && [ -d "$smoke_dir" ]; then
               rm -rf -- "$smoke_dir"
               smoke_dir=""
             fi
+            smoke_token=""
+          }
+
+          smoke_cli() {
+            env -i \
+              "HOME=$smoke_dir" \
+              "USER=root" \
+              "LOGNAME=root" \
+              "PATH=$PATH" \
+              "LANG=C.UTF-8" \
+              "OPENCLAW_STATE_DIR=$smoke_dir" \
+              "OPENCLAW_CONFIG_PATH=$smoke_dir/openclaw.json" \
+              "OPENCLAW_SERVICE_REPAIR_POLICY=external" \
+              "OPENCLAW_SUPERVISOR_MODE=external" \
+              "OPENCLAW_GATEWAY_PORT=$PORT" \
+              "OPENCLAW_GATEWAY_TOKEN=$smoke_token" \
+              "$@"
           }
 
           smoke_probe() {
@@ -717,11 +788,12 @@ jobs:
           }
 
           # Start the Gateway against an isolated copy of the shipped config and require
-          # the documented liveness, startup and readiness probes. No build-time database
-          # or device identity can leak into the template because the state directory is
-          # temporary and is deleted afterwards.
+          # the documented liveness, startup and readiness probes. Then verify that the
+          # built-in Debian Chromium starts under OpenClaw browser control (root requires
+          # browser.noSandbox=true, which the shipped config enables). No build-time
+          # database, browser profile, device identity or token can leak into the template
+          # because HOME, state and config are temporary and deleted afterwards.
           smoke_test() {
-            local token
             require_root
             require_openclaw
             [ -s "$CONFIG_FILE" ] || die "missing config: $CONFIG_FILE"
@@ -730,27 +802,29 @@ jobs:
               die "port $PORT is already in use"
             fi
 
-            token="$(openssl rand -hex 32)"
+            smoke_token="$(openssl rand -hex 32)"
             smoke_dir="$(mktemp -d /tmp/openclaw-smoke.XXXXXX)"
-            chown "$OPENCLAW_USER:$OPENCLAW_USER" "$smoke_dir"
             chmod 700 "$smoke_dir"
+            install -d -o root -g root -m 0700 "$smoke_dir/.openclaw/workspace"
             cp "$CONFIG_FILE" "$smoke_dir/openclaw.json"
-            chown "$OPENCLAW_USER:$OPENCLAW_USER" "$smoke_dir/openclaw.json"
+            chown root:root "$smoke_dir/openclaw.json"
+            chmod 600 "$smoke_dir/openclaw.json"
 
             trap smoke_cleanup EXIT INT TERM
 
             log "starting an isolated Gateway on 127.0.0.1:$PORT"
-            setsid runuser -u "$OPENCLAW_USER" -- env -i \
-              "HOME=$OPENCLAW_HOME" \
-              "USER=$OPENCLAW_USER" \
-              "LOGNAME=$OPENCLAW_USER" \
+            setsid env -i \
+              "HOME=$smoke_dir" \
+              "USER=root" \
+              "LOGNAME=root" \
               "PATH=$PATH" \
               "LANG=C.UTF-8" \
               "OPENCLAW_STATE_DIR=$smoke_dir" \
               "OPENCLAW_CONFIG_PATH=$smoke_dir/openclaw.json" \
               "OPENCLAW_SERVICE_REPAIR_POLICY=external" \
               "OPENCLAW_SUPERVISOR_MODE=external" \
-              "OPENCLAW_GATEWAY_TOKEN=$token" \
+              "OPENCLAW_GATEWAY_PORT=$PORT" \
+              "OPENCLAW_GATEWAY_TOKEN=$smoke_token" \
               "$OPENCLAW_BIN" gateway --port "$PORT" --bind loopback \
               >"$smoke_dir/gateway.log" 2>&1 &
             smoke_pid=$!
@@ -783,9 +857,560 @@ jobs:
               die "smoke test failed: Gateway stopped listening"
             fi
 
+            log "verifying the built-in Chromium via OpenClaw browser control"
+            if ! smoke_cli "$OPENCLAW_BIN" browser --browser-profile openclaw \
+              --timeout 240000 start \
+              >"$smoke_dir/browser-start.log" 2>&1; then
+              cat "$smoke_dir/browser-start.log" >&2 || true
+              tail -n 80 "$smoke_dir/gateway.log" >&2 || true
+              die "smoke test failed: Chromium did not start through OpenClaw"
+            fi
+            log "Chromium started"
+
+            # doctor reports the browser as unhealthy until it is running, so
+            # run it after start; it then verifies plugin, profile and executable
+            # readiness against the live browser-control endpoint.
+            if ! smoke_cli "$OPENCLAW_BIN" browser --browser-profile openclaw \
+              --timeout 120000 doctor \
+              >"$smoke_dir/browser-doctor.log" 2>&1; then
+              cat "$smoke_dir/browser-doctor.log" >&2 || true
+              tail -n 80 "$smoke_dir/gateway.log" >&2 || true
+              die "smoke test failed: browser doctor reported Chromium as unhealthy"
+            fi
+            log "browser doctor passed"
+
+            if ! smoke_cli "$OPENCLAW_BIN" browser --browser-profile openclaw \
+              --timeout 120000 tabs \
+              >"$smoke_dir/browser-tabs.log" 2>&1; then
+              cat "$smoke_dir/browser-tabs.log" >&2 || true
+              tail -n 80 "$smoke_dir/gateway.log" >&2 || true
+              die "smoke test failed: browser control plane is not reachable"
+            fi
+            log "browser control plane is reachable"
+
+            if ! smoke_cli "$OPENCLAW_BIN" browser --browser-profile openclaw stop \
+              >/dev/null 2>&1; then
+              warn "browser stop returned an error; cleanup will terminate the process group"
+            fi
+
+            if ! kill -0 "$smoke_pid" 2>/dev/null; then
+              tail -n 80 "$smoke_dir/gateway.log" >&2 || true
+              die "smoke test failed: Gateway exited after browser test"
+            fi
+            if ! ss -H -lnt "sport = :$PORT" 2>/dev/null | grep -q .; then
+              tail -n 80 "$smoke_dir/gateway.log" >&2 || true
+              die "smoke test failed: Gateway stopped listening after browser test"
+            fi
+
             smoke_cleanup
             trap - EXIT INT TERM
             log "smoke test passed"
+          }
+
+          # -----------------------------------------------------------------------------
+          # Interactive management panel (clawm)
+          # -----------------------------------------------------------------------------
+
+          panel_tmp=""
+
+          panel_cleanup() {
+            if [ -n "${panel_tmp:-}" ] && [ -d "$panel_tmp" ]; then
+              rm -rf "$panel_tmp" 2>/dev/null || true
+            fi
+            panel_tmp=""
+          }
+
+          panel_trim() {
+            local value="${1:-}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
+            printf '%s' "$value"
+          }
+
+          panel_menu() {
+            local title="$1" text="$2"
+            shift 2
+            whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+              --menu "$text" 0 0 0 "$@" 3>&1 1>&2 2>&3 || return 1
+          }
+
+          panel_input() {
+            local title="$1" text="$2" init="${3:-}"
+            whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+              --inputbox "$text" 0 0 "$init" 3>&1 1>&2 2>&3 || return 1
+          }
+
+          panel_msg() {
+            local title="$1" text="$2"
+            whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+              --msgbox "$text" 0 0 || true
+          }
+
+          panel_confirm() {
+            local title="$1" text="$2" default="${3:-no}"
+            if [ "$default" = "yes" ]; then
+              whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+                --yesno "$text" 0 0
+            else
+              whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+                --defaultno --yesno "$text" 0 0
+            fi
+          }
+
+          panel_pager() {
+            local file="$1"
+            if [ ! -s "$file" ]; then
+              panel_msg "OpenClaw Panel" "The command produced no output."
+              return 0
+            fi
+            clear 2>/dev/null || true
+            if command -v less >/dev/null 2>&1; then
+              LESSSECURE=1 LESSHISTFILE=- less -R "$file" || true
+            else
+              cat "$file" 2>/dev/null || true
+              printf '\nPress Enter to return to the panel... '
+              read -r _ || true
+            fi
+          }
+
+          panel_status() {
+            local file="$panel_tmp/status.txt" rc=0
+            show_status >"$file" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              printf '\n[panel] show_status exited with status %s\n' "$rc" >>"$file"
+            fi
+            panel_pager "$file"
+          }
+
+          panel_info() {
+            local file="$panel_tmp/info.txt" rc=0
+            show_info >"$file" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              printf '\n[panel] show_info exited with status %s\n' "$rc" >>"$file"
+            fi
+            panel_pager "$file"
+          }
+
+          panel_dashboard() {
+            local file="$panel_tmp/dashboard.txt" rc=0
+            ( show_dashboard ) >"$file" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ] && [ ! -s "$file" ]; then
+              printf '[panel] dashboard command exited with status %s\n' "$rc" >"$file"
+            fi
+            if [ -s "$file" ]; then
+              panel_pager "$file"
+            else
+              panel_msg "Dashboard URL" \
+                "Could not generate a dashboard pairing URL. Make sure the Gateway is running."
+            fi
+          }
+
+          panel_start() {
+            local log="$panel_tmp/start.log" rc=0
+            if systemctl is-active --quiet "$UNIT" && wait_ready 2; then
+              panel_msg "OpenClaw Gateway" \
+                "The Gateway is already running and /readyz returned HTTP 200."
+              return 0
+            fi
+            whiptail --title "Starting OpenClaw Gateway" \
+              --backtitle "OpenClaw Debian 13 LXC" \
+              --infobox "Starting openclaw-gateway.service and waiting for readiness..." \
+              8 70 || true
+            if systemctl start "$UNIT" >"$log" 2>&1 && wait_ready 180; then
+              panel_msg "OpenClaw Gateway" \
+                "The Gateway started and /readyz returned HTTP 200."
+            else
+              rc=$?
+              {
+                printf 'Failed to start openclaw-gateway.service (exit %s).\n\n' "$rc"
+                echo "=== systemctl status ==="
+                systemctl status "$UNIT" --no-pager 2>&1 || true
+                echo
+                echo "=== Recent logs ==="
+                journalctl -u "$UNIT" -n 80 --no-pager 2>&1 || true
+                echo
+                echo "=== Command output ==="
+                cat "$log" 2>/dev/null || true
+              } >"$log.full" 2>&1
+              panel_pager "$log.full"
+            fi
+          }
+
+          panel_stop() {
+            if ! systemctl is-active --quiet "$UNIT"; then
+              panel_msg "OpenClaw Gateway" "The Gateway is already stopped."
+              return 0
+            fi
+            if ! panel_confirm "Stop OpenClaw Gateway" \
+              "Stop openclaw-gateway.service? Active sessions and browser automation will be interrupted." \
+              no; then
+              return 0
+            fi
+            local log="$panel_tmp/stop.log" rc=0
+            systemctl stop "$UNIT" >"$log" 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              panel_msg "OpenClaw Gateway" "openclaw-gateway.service has been stopped."
+            else
+              {
+                printf 'Failed to stop openclaw-gateway.service (exit %s).\n\n' "$rc"
+                echo "=== systemctl status ==="
+                systemctl status "$UNIT" --no-pager 2>&1 || true
+                echo
+                echo "=== Command output ==="
+                cat "$log" 2>/dev/null || true
+              } >"$log.full" 2>&1
+              panel_pager "$log.full"
+            fi
+          }
+
+          panel_do_restart() {
+            local log="$panel_tmp/restart.log" rc=0
+            whiptail --title "Restarting OpenClaw Gateway" \
+              --backtitle "OpenClaw Debian 13 LXC" \
+              --infobox "Restarting openclaw-gateway.service..." 8 70 || true
+            restart_gateway >"$log" 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              panel_msg "OpenClaw Gateway" \
+                "openclaw-gateway.service restarted and /readyz returned HTTP 200."
+            else
+              {
+                printf 'Gateway restart failed (exit %s).\n\n' "$rc"
+                cat "$log" 2>/dev/null || true
+              } >"$log.full" 2>&1
+              panel_pager "$log.full"
+            fi
+          }
+
+          panel_restart() {
+            if ! panel_confirm "Restart OpenClaw Gateway" \
+              "Restart openclaw-gateway.service? Active sessions and browser automation will be interrupted." \
+              no; then
+              return 0
+            fi
+            panel_do_restart
+          }
+
+          panel_logs() {
+            clear 2>/dev/null || true
+            printf 'Following openclaw-gateway.service. Press Ctrl-C to return to the panel.\n\n'
+            journalctl -u "$UNIT" -n 100 -f || true
+          }
+
+          panel_devices_run() {
+            local title="$1"
+            shift
+            local file="$panel_tmp/devices.txt" rc=0
+            run_openclaw "$OPENCLAW_BIN" devices "$@" >"$file" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              printf '\n[panel] openclaw devices exited with status %s\n' "$rc" >>"$file"
+            fi
+            if [ -s "$file" ]; then
+              panel_pager "$file"
+            else
+              panel_msg "$title" "The command produced no output (exit $rc)."
+            fi
+          }
+
+          panel_devices_menu() {
+            local choice id name file rc
+            while :; do
+              if ! choice="$(panel_menu "Device Management" \
+                "Pending pairing requests and paired devices" \
+                List "List pending pairing requests and paired devices" \
+                Preview "Preview the newest pending request (approve --latest)" \
+                Approve "Approve a pending pairing request by exact requestId" \
+                Reject "Reject a pending pairing request by exact requestId" \
+                Remove "Remove a paired device by exact deviceId" \
+                Rename "Assign an operator label to a paired device" \
+                Back "Return to the main menu")"; then
+                return 0
+              fi
+              case "$choice" in
+                List)
+                  panel_devices_run "Devices" list
+                  ;;
+                Preview)
+                  file="$panel_tmp/devices-preview.txt"
+                  rc=0
+                  run_openclaw "$OPENCLAW_BIN" devices approve --latest \
+                    >"$file" 2>&1 || rc=$?
+                  if [ -s "$file" ]; then
+                    panel_pager "$file"
+                  else
+                    panel_msg "Devices" "No pending pairing request was found (exit $rc)."
+                  fi
+                  ;;
+                Approve)
+                  if ! id="$(panel_input "Approve pairing request" \
+                    "Enter the exact requestId to approve:" "")"; then
+                    continue
+                  fi
+                  id="$(panel_trim "$id")"
+                  if [ -z "$id" ]; then
+                    continue
+                  fi
+                  if panel_confirm "Approve pairing request" \
+                    "Approve device pairing request '$id'?" no; then
+                    panel_devices_run "Approve request" approve "$id"
+                  fi
+                  ;;
+                Reject)
+                  if ! id="$(panel_input "Reject pairing request" \
+                    "Enter the exact requestId to reject:" "")"; then
+                    continue
+                  fi
+                  id="$(panel_trim "$id")"
+                  if [ -z "$id" ]; then
+                    continue
+                  fi
+                  if panel_confirm "Reject pairing request" \
+                    "Reject device pairing request '$id'?" no; then
+                    panel_devices_run "Reject request" reject "$id"
+                  fi
+                  ;;
+                Remove)
+                  if ! id="$(panel_input "Remove paired device" \
+                    "Enter the exact deviceId to remove:" "")"; then
+                    continue
+                  fi
+                  id="$(panel_trim "$id")"
+                  if [ -z "$id" ]; then
+                    continue
+                  fi
+                  if panel_confirm "Remove paired device" \
+                    "Remove paired device '$id'? Its access is cleared." no; then
+                    panel_devices_run "Remove device" remove "$id"
+                  fi
+                  ;;
+                Rename)
+                  if ! id="$(panel_input "Rename paired device" \
+                    "Enter the exact deviceId to label:" "")"; then
+                    continue
+                  fi
+                  id="$(panel_trim "$id")"
+                  if [ -z "$id" ]; then
+                    continue
+                  fi
+                  if ! name="$(panel_input "Rename paired device" \
+                    "Enter the new operator label (max 64 characters):" "")"; then
+                    continue
+                  fi
+                  name="$(panel_trim "$name")"
+                  if [ -z "$name" ]; then
+                    continue
+                  fi
+                  if panel_confirm "Rename paired device" \
+                    "Set label '$name' on device '$id'?" no; then
+                    panel_devices_run "Rename device" rename \
+                      --device "$id" --name "$name"
+                  fi
+                  ;;
+                Back)
+                  return 0
+                  ;;
+              esac
+            done
+          }
+
+          panel_configure() {
+            local rc=0
+            clear 2>/dev/null || true
+            printf 'Running: openclaw configure (finish the wizard, or press Ctrl-C to return to the panel)\n\n'
+            run_openclaw "$OPENCLAW_BIN" configure || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              if panel_confirm "Configuration complete" \
+                "Restart the Gateway now to apply the configuration changes?" yes; then
+                panel_do_restart
+              fi
+            else
+              panel_msg "Configure" \
+                "openclaw configure exited with status $rc. Review the output above or use Doctor / Logs in the panel."
+            fi
+          }
+
+          panel_onboard() {
+            local rc=0
+            clear 2>/dev/null || true
+            printf 'Running: openclaw onboard (finish onboarding, or press Ctrl-C to return to the panel)\n\n'
+            run_openclaw "$OPENCLAW_BIN" onboard || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              if panel_confirm "Onboarding complete" \
+                "Restart the Gateway now to apply the onboarding changes?" yes; then
+                panel_do_restart
+              fi
+            else
+              panel_msg "Onboard" \
+                "openclaw onboard exited with status $rc. Review the output above."
+            fi
+          }
+
+          panel_doctor_menu() {
+            local choice file rc
+            while :; do
+              if ! choice="$(panel_menu "OpenClaw Doctor" \
+                "Run read-only diagnostics or the interactive doctor" \
+                Report "Run a read-only advisory report (doctor --json)" \
+                Interactive "Run interactive doctor (prompts before repairs)" \
+                Back "Return to the main menu")"; then
+                return 0
+              fi
+              case "$choice" in
+                Report)
+                  file="$panel_tmp/doctor.json"
+                  rc=0
+                  run_openclaw "$OPENCLAW_BIN" doctor --json >"$file" 2>&1 || rc=$?
+                  if [ "$rc" -ne 0 ]; then
+                    printf '\n[panel] openclaw doctor --json exited with status %s\n' "$rc" >>"$file"
+                  fi
+                  if [ -s "$file" ]; then
+                    panel_pager "$file"
+                  else
+                    panel_msg "Doctor" "Doctor produced no output (exit $rc)."
+                  fi
+                  ;;
+                Interactive)
+                  rc=0
+                  clear 2>/dev/null || true
+                  printf 'Running: openclaw doctor (follow prompts, or press Ctrl-C to return to the panel)\n\n'
+                  run_openclaw "$OPENCLAW_BIN" doctor || rc=$?
+                  if [ "$rc" -ne 0 ]; then
+                    panel_msg "Doctor" \
+                      "openclaw doctor exited with status $rc. Review the output above."
+                  fi
+                  ;;
+                Back)
+                  return 0
+                  ;;
+              esac
+            done
+          }
+
+          panel_backup() {
+            local log="$panel_tmp/backup.log" rc=0
+            whiptail --title "Backing Up OpenClaw" \
+              --backtitle "OpenClaw Debian 13 LXC" \
+              --infobox "Creating and verifying a state backup in $BACKUP_DIR..." 8 70 || true
+            if ! install -d -o root -g root -m 0700 "$BACKUP_DIR"; then
+              panel_msg "Backup" "Could not create backup directory $BACKUP_DIR."
+              return 0
+            fi
+            run_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify \
+              >"$log" 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              {
+                cat "$log"
+                echo
+                echo "Backups in $BACKUP_DIR:"
+                ls -lh "$BACKUP_DIR" 2>/dev/null || true
+              } >"$log.full" 2>&1
+              panel_pager "$log.full"
+            else
+              printf '\n[panel] backup create exited with status %s\n' "$rc" >>"$log"
+              panel_pager "$log"
+            fi
+          }
+
+          panel_update() {
+            local target log version rc=0
+            if ! target="$(panel_input "Update OpenClaw" \
+              "Enter 'latest' or an exact version to install:" "latest")"; then
+              return 0
+            fi
+            target="$(panel_trim "$target")"
+            [ -n "$target" ] || target="latest"
+            if [ "$target" != "latest" ] && \
+              [[ ! "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              panel_msg "Update OpenClaw" \
+                "Invalid version '$target'. Enter 'latest' or an exact version such as 2026.12.16."
+              return 0
+            fi
+            if ! panel_confirm "Update OpenClaw" \
+              "Update OpenClaw to '$target'? A verified backup is created first; the Gateway restarts during the update and rolls back if the new version is not ready." \
+              no; then
+              return 0
+            fi
+            log="$panel_tmp/update.log"
+            : >"$log"
+            clear 2>/dev/null || true
+            printf 'Updating OpenClaw to %s...\n\n' "$target"
+            if ( update_openclaw "$target" ) 2>&1 | tee "$log"; then
+              version="$(installed_version 2>/dev/null || printf 'unknown')"
+              panel_msg "Update complete" \
+                "OpenClaw update to '$target' finished. Installed version: $version."
+            else
+              rc=$?
+              printf '\n[panel] update exited with status %s\n' "$rc" >>"$log"
+              panel_pager "$log"
+            fi
+          }
+
+          panel_loop() {
+            local choice gateway_state ipv4
+            while :; do
+              gateway_state="$(systemctl is-active "$UNIT" 2>/dev/null || true)"
+              ipv4="$(get_ipv4 2>/dev/null || true)"
+              if ! choice="$(panel_menu "OpenClaw Management Panel" \
+                "OpenClaw $(installed_version)  |  Gateway: ${gateway_state:-unknown}  |  IPv4: ${ipv4:-none}" \
+                Status "Versions, network policy, service, probes, config and logs" \
+                Info "Control UI URL, Gateway token and first-login help" \
+                Dashboard "Generate a one-time owner pairing URL (valid 10 minutes)" \
+                Start "Start openclaw-gateway.service and wait for readiness" \
+                Stop "Stop openclaw-gateway.service" \
+                Restart "Restart openclaw-gateway.service and wait for readiness" \
+                Logs "Follow Gateway logs (Ctrl-C returns to this panel)" \
+                Devices "List, review, approve, reject, remove or rename devices" \
+                Configure "Configure models, API keys and browser settings" \
+                Onboard "Run interactive onboarding" \
+                Doctor "Run health diagnostics (JSON report or interactive)" \
+                Backup "Create a verified state backup in $BACKUP_DIR" \
+                Update "Update OpenClaw with verified backup and rollback" \
+                Exit "Leave the management panel")"; then
+                break
+              fi
+              case "$choice" in
+                Status) panel_status ;;
+                Info) panel_info ;;
+                Dashboard) panel_dashboard ;;
+                Start) panel_start ;;
+                Stop) panel_stop ;;
+                Restart) panel_restart ;;
+                Logs) panel_logs ;;
+                Devices) panel_devices_menu ;;
+                Configure) panel_configure ;;
+                Onboard) panel_onboard ;;
+                Doctor) panel_doctor_menu ;;
+                Backup) panel_backup ;;
+                Update) panel_update ;;
+                Exit) break ;;
+                *) break ;;
+              esac
+            done
+          }
+
+          run_panel() {
+            require_root
+            require_openclaw
+            if [ ! -t 0 ] || [ ! -t 1 ]; then
+              die "clawm requires an interactive terminal; use 'pct enter <CTID>' or SSH into the container"
+            fi
+            if ! command -v whiptail >/dev/null 2>&1; then
+              die "the interactive management panel requires whiptail"
+            fi
+            case "${TERM:-}" in
+              "" | dumb) export TERM=xterm-256color ;;
+            esac
+            panel_tmp="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-panel.XXXXXX")"
+            chmod 700 "$panel_tmp"
+            trap 'panel_cleanup' EXIT
+            # Keep Ctrl-C from terminating the panel itself while a pager, log follow
+            # or interactive OpenClaw wizard owns the foreground terminal.
+            trap 'true' INT
+            trap 'exit 129' HUP
+            trap 'exit 143' TERM
+            panel_loop
+            trap - INT HUP TERM
+            panel_cleanup
+            trap - EXIT
           }
 
           usage() {
@@ -794,6 +1419,7 @@ jobs:
 
           Usage: openclaw-manager <command> [args]
 
+            panel                  interactive management panel (shortcut: clawm)
             firstboot              initialize token/config marker (systemd oneshot)
             info                   show URL, token and common commands
             status                 versions, service, probes, config and logs
@@ -801,24 +1427,32 @@ jobs:
             start | stop | restart manage openclaw-gateway.service
             logs                   follow Gateway journal output
             dashboard              print a one-time Control UI pairing URL
-            devices [args...]      run 'openclaw devices' (list/approve/revoke)
+            devices [args...]      run 'openclaw devices' (list/approve/reject/remove/rename)
             configure              run 'openclaw configure' interactively
             onboard                run 'openclaw onboard' interactively
-            doctor [args...]       run 'openclaw doctor' as the service account
-            policy [mode]          show or set exec mode (deny|allowlist|ask|auto|full)
+            doctor [args...]       run 'openclaw doctor' as root
             backup                 create a verified state backup
             update [version]       update OpenClaw (latest if omitted), with rollback
             version                print the installed OpenClaw version
             template-reset         build only: remove instance state before packing
-            smoke-test             build only: isolated Gateway probe test
+            smoke-test             build only: isolated Gateway + Chromium probe test
+
+          Shortcuts in /usr/local/bin: clawm (opens the panel) and openclaw-<command>.
           USAGE
           }
 
           main() {
+            local invoked="${0##*/}"
+            if [ "$invoked" = "clawm" ] && [ $# -eq 0 ]; then
+              set -- panel
+            fi
             local cmd="${1:-help}"
             [ $# -gt 0 ] && shift
 
             case "$cmd" in
+              panel)
+                run_panel
+                ;;
               firstboot)
                 require_root
                 firstboot
@@ -861,33 +1495,24 @@ jobs:
                 ;;
               devices)
                 require_root
-                as_openclaw "$OPENCLAW_BIN" devices "$@"
+                run_openclaw "$OPENCLAW_BIN" devices "$@"
                 ;;
               configure)
                 require_root
-                as_openclaw "$OPENCLAW_BIN" configure "$@"
+                run_openclaw "$OPENCLAW_BIN" configure "$@"
                 ;;
               onboard)
                 require_root
-                as_openclaw "$OPENCLAW_BIN" onboard "$@"
+                run_openclaw "$OPENCLAW_BIN" onboard "$@"
                 ;;
               doctor)
                 require_root
-                as_openclaw "$OPENCLAW_BIN" doctor "$@"
-                ;;
-              policy)
-                require_root
-                if [ $# -eq 0 ]; then
-                  show_policy
-                else
-                  set_policy "$1"
-                fi
+                run_openclaw "$OPENCLAW_BIN" doctor "$@"
                 ;;
               backup)
                 require_root
-                install -d -o "$OPENCLAW_USER" -g "$OPENCLAW_USER" -m 0700 "$BACKUP_DIR"
-                as_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify \
-                  --keep-daily 7 --keep-weekly 4
+                install -d -o root -g root -m 0700 "$BACKUP_DIR"
+                run_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify
                 ;;
               update)
                 require_root
@@ -926,8 +1551,11 @@ jobs:
           #   OPENCLAW_VERSION=<exact version> TEMPLATE_VERSION=<version> \
           #     bash /root/install-openclaw.sh
           #
-          # Everything here runs as root inside a debootstrap(8) trixie rootfs. The
-          # Gateway itself is configured to run as the unprivileged "openclaw" account.
+          # Everything here runs as root inside a debootstrap(8) trixie rootfs. Per this
+          # template's contract the Gateway, manager and all OpenClaw commands also run
+          # as root; no "openclaw" account is created. Upstream docs state that root
+          # Gateway/agent operation is unsafe and unsupported for production, so this
+          # is a deliberate operator customization.
           # =============================================================================
           set -Eeuo pipefail
 
@@ -937,9 +1565,8 @@ jobs:
 
           OPENCLAW_VERSION="${OPENCLAW_VERSION:?OPENCLAW_VERSION is required}"
           TEMPLATE_VERSION="${TEMPLATE_VERSION:-unknown}"
-          OPENCLAW_USER="openclaw"
-          OPENCLAW_HOME="/home/openclaw"
-          STATE_DIR="$OPENCLAW_HOME/.openclaw"
+          OPENCLAW_HOME="/root"
+          STATE_DIR="/root/.openclaw"
           CONFIG_FILE="$STATE_DIR/openclaw.json"
 
           APT_OPTS=(
@@ -971,35 +1598,68 @@ jobs:
           log "installing base packages"
           apt-get update
           apt-get "${APT_OPTS[@]}" upgrade
+          # Broad Debian 13 CLI toolkit. Install-Recommends is disabled above, so
+          # optional DHCP clients and desktop extras are not pulled in.
           apt-get "${APT_OPTS[@]}" install --no-install-recommends \
-            systemd \
-            systemd-sysv \
-            dbus \
-            ifupdown \
-            isc-dhcp-client \
-            iproute2 \
-            iputils-ping \
-            netbase \
-            ca-certificates \
-            curl \
-            gnupg \
-            git \
-            jq \
-            openssl \
-            xz-utils \
-            zstd \
-            tar \
-            gzip \
-            file \
-            unzip \
-            less \
-            nano \
-            bash-completion \
-            procps \
-            psmisc \
-            util-linux \
-            locales \
-            tzdata
+            systemd systemd-sysv dbus ifupdown iproute2 netbase \
+            ca-certificates openssl gnupg locales tzdata sudo cron logrotate \
+            apt-utils apt-transport-https \
+            wget curl aria2 httpie lftp rsync openssh-client sshpass \
+            netcat-openbsd socat telnet iperf3 \
+            bind9-dnsutils iputils-ping iputils-tracepath iputils-arping \
+            traceroute mtr-tiny whois ethtool net-tools nmap tcpdump \
+            nftables iptables ipcalc \
+            procps psmisc util-linux lsof strace ltrace sysstat \
+            htop btop iotop iftop nethogs bmon nload speedtest-cli \
+            tree ncdu duf bc time pv moreutils dos2unix patch file less \
+            vim nano neovim zsh fish tmux screen mc bash-completion \
+            fzf zoxide eza whiptail \
+            zip unzip p7zip-full 7zip unrar-free bzip2 lz4 cpio \
+            xz-utils zstd tar gzip genisoimage squashfs-tools libarchive-tools \
+            man-db manpages manpages-dev \
+            poppler-utils qpdf imagemagick html2text w3m \
+            fonts-noto-cjk fonts-noto-core fonts-liberation \
+            fonts-noto-color-emoji fonts-dejavu-core \
+            git git-lfs gh shellcheck \
+            build-essential gcc g++ make cmake ninja-build pkg-config \
+            autoconf automake libtool gdb \
+            python3 python3-pip python3-venv python3-dev python3-yaml \
+            python3-requests \
+            sqlite3 libsqlite3-dev libssl-dev libffi-dev libxml2-dev \
+            libxslt1-dev mariadb-client postgresql-client redis-tools \
+            jq yq ripgrep fd-find bat silversearcher-ag xmlstarlet \
+            chromium
+
+          # Debian 13 ships a real Chromium browser under /usr/bin/chromium (unlike
+          # Ubuntu's snap wrapper) and pulls its own runtime libraries as dependencies.
+          [ -x /usr/bin/chromium ] ||
+            die "Debian chromium package did not install /usr/bin/chromium"
+          CHROMIUM_VERSION="$(dpkg-query -W -f='${Version}' chromium)"
+          log "Chromium $CHROMIUM_VERSION installed at /usr/bin/chromium"
+
+          # Verify the advertised CLI toolkit is present.
+          for cmd in wget curl git jq vim nano python3 gcc make sqlite3 \
+            dig ping traceroute rsync zip unzip tmux htop whiptail less; do
+            command -v "$cmd" >/dev/null 2>&1 ||
+              die "expected command is missing from the image: $cmd"
+          done
+          whiptail --version >/dev/null 2>&1 ||
+            die "whiptail is installed but cannot run (clawm panel unavailable)"
+
+          # Hard network policy: no DHCP client package or binary may exist.
+          for pkg in isc-dhcp-client dhcpcd-base dhcpcd5 dhcpcd udhcpc \
+            network-manager ifupdown-ng netplan.io; do
+            if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" = \
+              "install ok installed" ]; then
+              die "forbidden networking package installed: $pkg"
+            fi
+          done
+          for bin in dhclient dhcpcd udhcpc; do
+            if command -v "$bin" >/dev/null 2>&1; then
+              die "forbidden DHCP client found: $(command -v "$bin")"
+            fi
+          done
+          command -v ifup >/dev/null 2>&1 || die "ifupdown is not installed"
 
           # -----------------------------------------------------------------------------
           # Node.js: official NodeSource 24.x LTS repository, as documented at
@@ -1017,16 +1677,17 @@ jobs:
           NPM_VERSION="$(npm --version)"
           log "Node.js $NODE_VERSION / npm $NPM_VERSION"
 
-          # OpenClaw 2026.11.x engines: >=24.16.0 <25 || >=26.1.0.
-          # Node 24.22.1+ / 26.12.1+ are the security-patched recommendation from the
-          # official Node compatibility table. Refuse anything older.
+          # OpenClaw engines: >=24.16.0 <25 || >=26.1.0.
+          # Official docs strongly recommend Node 24.24.0+ or 26.15.1+; Node 26 before
+          # 26.15.1 is affected by CVE-2026-143945 and older patch levels by prior
+          # security advisories. Refuse anything below the documented security floor.
           node -e '
             const [major, minor, patch] = process.versions.node.split(".").map(Number);
-            const safe24 = major === 24 && (minor > 22 || (minor === 22 && patch >= 1));
-            const safe26 = major === 26 && (minor > 12 || (minor === 12 && patch >= 1));
+            const safe24 = major === 24 && (minor > 24 || (minor === 24 && patch >= 0));
+            const safe26 = major === 26 && (minor > 15 || (minor === 15 && patch >= 1));
             const future = major > 26;
             if (!(safe24 || safe26 || future)) {
-              console.error(`unsupported Node.js ${process.versions.node}; need 24.22.1+, 26.12.1+, or newer`);
+              console.error(`unsupported Node.js ${process.versions.node}; need 24.24.0+, 26.15.1+, or newer`);
               process.exit(1);
             }
           ' || die "Node.js version does not meet the OpenClaw security recommendation"
@@ -1070,14 +1731,10 @@ jobs:
           log "openclaw $(/usr/bin/openclaw --version | head -n 1)"
 
           # -----------------------------------------------------------------------------
-          # Service account and state layout. The Gateway must not run as root.
+          # State layout. Per the template contract everything runs as root; no
+          # "openclaw" account is created and state/config live in /root/.openclaw.
           # -----------------------------------------------------------------------------
-          if ! id "$OPENCLAW_USER" >/dev/null 2>&1; then
-            useradd --create-home --home-dir "$OPENCLAW_HOME" --shell /bin/bash \
-              --user-group "$OPENCLAW_USER"
-          fi
-
-          install -d -o "$OPENCLAW_USER" -g "$OPENCLAW_USER" -m 0700 \
+          install -d -o root -g root -m 0700 \
             "$STATE_DIR" "$STATE_DIR/workspace"
 
           # -----------------------------------------------------------------------------
@@ -1086,8 +1743,13 @@ jobs:
           #   gateway.auth.token references the environment variable, so no secret is
           #   stored in the template or in openclaw.json.
           #   agents.defaults.workspace matches the documented minimal config.
-          #   tools.profile=full mirrors local onboarding; tools.exec.mode=auto is the
-          #   documented recommended default for host exec.
+          #   tools.profile=full mirrors local onboarding; tools.exec.host=gateway
+          #   targets the container host and tools.exec.mode=auto is the documented
+          #   recommended default for host exec.
+          #   plugins.entries.browser.enabled + browser.enabled enable the bundled
+          #   browser plugin/control service. Debian's real /usr/bin/chromium is used
+          #   headless with noSandbox because the Gateway runs as root. The extraArgs
+          #   avoids /dev/shm exhaustion in LXC containers.
           # -----------------------------------------------------------------------------
           cat >"$CONFIG_FILE" <<'JSON'
           {
@@ -1111,20 +1773,39 @@ jobs:
                 "host": "gateway",
                 "mode": "auto"
               }
+            },
+            "plugins": {
+              "entries": {
+                "browser": {
+                  "enabled": true
+                }
+              }
+            },
+            "browser": {
+              "enabled": true,
+              "executablePath": "/usr/bin/chromium",
+              "headless": true,
+              "noSandbox": true,
+              "extraArgs": [
+                "--disable-dev-shm-usage"
+              ]
             }
           }
           JSON
 
-          chown "$OPENCLAW_USER:$OPENCLAW_USER" "$CONFIG_FILE"
+          chown root:root "$CONFIG_FILE"
           chmod 600 "$CONFIG_FILE"
 
           # -----------------------------------------------------------------------------
-          # systemd system unit. This follows the official Linux system-service variant:
-          # User= is the non-root state owner, and the restart/stop policy matches the
-          # documented sample unit (StartLimit*, Restart, RestartPreventExitStatus=78,
-          # TimeoutStopSec=330, SuccessExitStatus, OOMPolicy, KillMode, Delegate).
-          # OPENCLAW_SUPERVISOR_MODE and OPENCLAW_SERVICE_REPAIR_POLICY tell the CLI that
-          # this hand-written system unit owns the lifecycle.
+          # systemd system unit. Per the template contract the Gateway runs as root, so
+          # the unit intentionally has no User=/Group= lines. Upstream docs state that
+          # root Gateway/agent operation is unsafe and unsupported for production; this
+          # is the operator's explicit customization. The
+          # restart/stop policy matches the documented sample unit (StartLimit*, Restart,
+          # RestartPreventExitStatus=78, TimeoutStopSec=330, SuccessExitStatus, OOMPolicy,
+          # KillMode, Delegate). OPENCLAW_SUPERVISOR_MODE and
+          # OPENCLAW_SERVICE_REPAIR_POLICY tell the CLI that this hand-written system unit
+          # owns the lifecycle.
           # -----------------------------------------------------------------------------
           cat >/etc/systemd/system/openclaw-gateway.service <<'UNIT'
           [Unit]
@@ -1138,16 +1819,14 @@ jobs:
 
           [Service]
           Type=simple
-          User=openclaw
-          Group=openclaw
-          WorkingDirectory=/home/openclaw
-          Environment=HOME=/home/openclaw
-          Environment=OPENCLAW_STATE_DIR=/home/openclaw/.openclaw
-          Environment=OPENCLAW_CONFIG_PATH=/home/openclaw/.openclaw/openclaw.json
+          WorkingDirectory=/root
+          Environment=HOME=/root
+          Environment=OPENCLAW_STATE_DIR=/root/.openclaw
+          Environment=OPENCLAW_CONFIG_PATH=/root/.openclaw/openclaw.json
           Environment=OPENCLAW_SERVICE_REPAIR_POLICY=external
           Environment=OPENCLAW_SUPERVISOR_MODE=external
           Environment=OPENCLAW_GATEWAY_PORT=18789
-          EnvironmentFile=/home/openclaw/.openclaw/.env
+          EnvironmentFile=/root/.openclaw/.env
           ExecStart=/usr/bin/openclaw gateway --port 18789
           Restart=always
           RestartSec=5
@@ -1170,10 +1849,12 @@ jobs:
           Documentation=https://docs.openclaw.ai/install
           After=local-fs.target
           Before=openclaw-gateway.service
-          ConditionPathExists=!/home/openclaw/.openclaw/.initialized
+          ConditionPathExists=!/root/.openclaw/.initialized
 
           [Service]
           Type=oneshot
+          WorkingDirectory=/root
+          Environment=HOME=/root
           ExecStart=/usr/local/sbin/openclaw-manager firstboot
           RemainAfterExit=yes
 
@@ -1189,34 +1870,65 @@ jobs:
           # -----------------------------------------------------------------------------
           install -o root -g root -m 0755 /root/openclaw-manager /usr/local/sbin/openclaw-manager
           ln -sfn /usr/local/sbin/openclaw-manager /usr/local/sbin/openclaw-lxc-manager
+          ln -sfn /usr/local/sbin/openclaw-manager /usr/local/bin/clawm
 
           for name in info status token start stop restart logs dashboard devices \
-            configure onboard doctor policy backup update version; do
+            configure onboard doctor backup update version; do
             ln -sfn /usr/local/sbin/openclaw-manager "/usr/local/bin/openclaw-$name"
           done
 
           # -----------------------------------------------------------------------------
-          # Container identity, network defaults and login banner.
-          # Proxmox overwrites /etc/network/interfaces and /etc/resolv.conf per CT.
+          # Container identity, manual-only IPv4 networking, IPv6 disable and banner.
+          # Proxmox VE rewrites /etc/network/interfaces and /etc/resolv.conf at
+          # container start from the CT network/DNS config. Configure a static IPv4
+          # address and IPv4-only DNS in Proxmox VE; leave IPv6 unset (no ip6/gw6, or
+          # blank Static in the GUI). DHCP is unsupported by design: no DHCP client is
+          # installed, systemd-networkd is masked, and eth0 ships as manual.
           # -----------------------------------------------------------------------------
+          install -d -m 0755 /etc/sysctl.d
+          cat >/etc/sysctl.d/99-openclaw-disable-ipv6.conf <<'SYSCTL'
+          # Disable IPv6, router advertisements (SLAAC) and router solicitation.
+          net.ipv6.conf.all.accept_ra = 0
+          net.ipv6.conf.default.accept_ra = 0
+          net.ipv6.conf.lo.accept_ra = 0
+          net.ipv6.conf.all.autoconf = 0
+          net.ipv6.conf.default.autoconf = 0
+          net.ipv6.conf.lo.autoconf = 0
+          net.ipv6.conf.all.router_solicitations = 0
+          net.ipv6.conf.default.router_solicitations = 0
+          net.ipv6.conf.lo.router_solicitations = 0
+          net.ipv6.conf.all.disable_ipv6 = 1
+          net.ipv6.conf.default.disable_ipv6 = 1
+          net.ipv6.conf.lo.disable_ipv6 = 1
+          SYSCTL
+          chmod 644 /etc/sysctl.d/99-openclaw-disable-ipv6.conf
+
+          # Mask networkd so it can never compete with ifupdown or run DHCP.
+          install -d -m 0755 /etc/systemd/system
+          for unit in systemd-networkd.service systemd-networkd.socket \
+            systemd-networkd-wait-online.service; do
+            ln -sfn /dev/null "/etc/systemd/system/$unit"
+          done
+
           printf 'openclaw\n' >/etc/hostname
           cat >/etc/hosts <<'HOSTS'
           127.0.0.1 localhost openclaw
-          ::1 localhost ip6-localhost ip6-loopback
-          ff02::1 ip6-allnodes
-          ff02::2 ip6-allrouters
           HOSTS
 
           cat >/etc/network/interfaces <<'NETWORK'
+          # Proxmox VE rewrites this file on container start from the CT network
+          # configuration. Configure a static IPv4 address in Proxmox VE; DHCP is
+          # intentionally unsupported and IPv6 must remain unset.
           auto lo
           iface lo inet loopback
 
           auto eth0
-          iface eth0 inet dhcp
+          iface eth0 inet manual
           NETWORK
 
           cat >/etc/motd <<'MOTD'
           OpenClaw Debian 13 LXC
+            clawm               interactive management panel
             openclaw-info       access URL and Gateway token
             openclaw-status     service, probes and recent logs
             openclaw-configure  configure models and API keys
@@ -1237,6 +1949,7 @@ jobs:
             --arg openclawVersion "$INSTALLED_VERSION" \
             --arg nodeVersion "$NODE_VERSION" \
             --arg npmVersion "$NPM_VERSION" \
+            --arg chromiumVersion "$CHROMIUM_VERSION" \
             --arg debianRelease "13 (trixie)" \
             --arg builtAt "$BUILT_AT" \
             '{
@@ -1244,6 +1957,7 @@ jobs:
               openclawVersion: $openclawVersion,
               nodeVersion: $nodeVersion,
               npmVersion: $npmVersion,
+              chromiumVersion: $chromiumVersion,
               debianRelease: $debianRelease,
               builtAt: $builtAt
             }' >/etc/openclaw-build-info.json
@@ -1255,7 +1969,7 @@ jobs:
           # -----------------------------------------------------------------------------
           rm -f /tmp/nodesource_setup.sh /tmp/nodesource-setup.log \
             /tmp/openclaw-npm-install.log /root/openclaw-manager
-          rm -rf /root/.npm /home/openclaw/.npm /home/openclaw/.cache
+          rm -rf /root/.npm /root/.cache
           apt-get clean
           rm -rf /var/lib/apt/lists/*
 
@@ -1302,10 +2016,10 @@ jobs:
           sudo mount --make-rslave "$ROOTFS/dev"
 
           # =============================================================================
-          # [5/10] Install packages, Node.js and OpenClaw inside the chroot
+          # [5/10] Install packages, Chromium, Node.js and OpenClaw inside the chroot
           # =============================================================================
           echo "=================================================="
-          echo "[5/10] Installing Node.js and OpenClaw"
+          echo "[5/10] Installing packages, Chromium, Node.js and OpenClaw"
           echo "=================================================="
 
           sudo install -o root -g root -m 0755 "$MANAGER_SCRIPT" "$ROOTFS/root/openclaw-manager"
@@ -1332,19 +2046,20 @@ jobs:
             /etc/systemd/system/openclaw-gateway.service
 
           sudo chroot "$ROOTFS" /bin/bash -n /usr/local/sbin/openclaw-manager
+          sudo chroot "$ROOTFS" /usr/local/bin/clawm --help >/dev/null
 
           # =============================================================================
           # [7/10] First-boot test, template reset and isolated smoke test
           # =============================================================================
           echo "=================================================="
-          echo "[7/10] Testing first boot and the Gateway"
+          echo "[7/10] Testing first boot, Chromium and the Gateway"
           echo "=================================================="
 
           sudo chroot "$ROOTFS" /usr/local/sbin/openclaw-manager firstboot
           sudo chroot "$ROOTFS" /usr/local/sbin/openclaw-manager template-reset
           sudo chroot "$ROOTFS" /usr/local/sbin/openclaw-manager smoke-test
 
-          CONFIG_FILE="$ROOTFS/home/openclaw/.openclaw/openclaw.json"
+          CONFIG_FILE="$ROOTFS/root/.openclaw/openclaw.json"
 
           sudo jq -e '
             .gateway.mode == "local" and
@@ -1353,20 +2068,40 @@ jobs:
             .gateway.auth.mode == "token" and
             .gateway.auth.token == "${OPENCLAW_GATEWAY_TOKEN}" and
             .tools.profile == "full" and
-            .tools.exec.mode == "auto"
+            .tools.exec.host == "gateway" and
+            .tools.exec.mode == "auto" and
+            .plugins.entries.browser.enabled == true and
+            .browser.enabled == true and
+            .browser.executablePath == "/usr/bin/chromium" and
+            .browser.headless == true and
+            .browser.noSandbox == true and
+            .browser.extraArgs == ["--disable-dev-shm-usage"]
           ' "$CONFIG_FILE" >/dev/null
 
-          if sudo test -e "$ROOTFS/home/openclaw/.openclaw/.env" ||
-            sudo test -e "$ROOTFS/home/openclaw/.openclaw/.initialized" ||
+          if sudo test -e "$ROOTFS/root/.openclaw/.env" ||
+            sudo test -e "$ROOTFS/root/.openclaw/.initialized" ||
             sudo test -e "$ROOTFS/root/openclaw-info.txt"; then
             echo "error: instance token, marker or info file leaked into the template" >&2
             exit 1
           fi
 
-          LEFTOVER="$(sudo find "$ROOTFS/home/openclaw/.openclaw" -mindepth 1 -maxdepth 1 \
+          LEFTOVER="$(sudo find "$ROOTFS/root/.openclaw" -mindepth 1 -maxdepth 1 \
             -printf '%f\n' | grep -vE '^(openclaw\.json|workspace)$' || true)"
           if [ -n "$LEFTOVER" ]; then
             echo "error: unexpected state in the template: $LEFTOVER" >&2
+            exit 1
+          fi
+          if [ -n "$(sudo find "$ROOTFS/root/.openclaw/workspace" -mindepth 1 -print -quit)" ]; then
+            echo "error: template workspace must be empty" >&2
+            exit 1
+          fi
+
+          if sudo grep -q '^openclaw:' "$ROOTFS/etc/passwd"; then
+            echo "error: the openclaw account must not exist in the template" >&2
+            exit 1
+          fi
+          if sudo test -e "$ROOTFS/home/openclaw"; then
+            echo "error: /home/openclaw must not exist in the template" >&2
             exit 1
           fi
 
@@ -1382,13 +2117,10 @@ jobs:
             "$ROOTFS/root/install-openclaw.sh" \
             "$ROOTFS/root/.bash_history" \
             "$ROOTFS/root/.wget-hsts" \
-            "$ROOTFS/home/openclaw/.bash_history" \
             "$ROOTFS/var/lib/systemd/random-seed"
           sudo rm -rf \
             "$ROOTFS/root/.npm" \
-            "$ROOTFS/home/openclaw/.npm" \
             "$ROOTFS/root/.cache" \
-            "$ROOTFS/home/openclaw/.cache" \
             "$ROOTFS/var/log/journal" \
             "$ROOTFS/var/lib/apt/lists"/* \
             "$ROOTFS/var/cache/apt/archives"/*
@@ -1406,7 +2138,7 @@ jobs:
           trap - EXIT INT TERM
 
           sudo rm -f "$ROOTFS/etc/resolv.conf"
-          printf 'nameserver 1.1.1.1\nnameserver 2606:4700:4700::1111\n' |
+          printf 'nameserver 1.1.1.1\n' |
             sudo tee "$ROOTFS/etc/resolv.conf" >/dev/null
           sudo chmod 644 "$ROOTFS/etc/resolv.conf"
 
@@ -1431,18 +2163,114 @@ jobs:
           sudo tar --numeric-owner --xattrs --xattrs-include='*' --acls \
             -xzf "$IMAGE_PATH" -C "$VERIFY_DIR"
 
-          sudo cmp "$ROOTFS/home/openclaw/.openclaw/openclaw.json" \
-            "$VERIFY_DIR/home/openclaw/.openclaw/openclaw.json"
+          sudo cmp "$ROOTFS/root/.openclaw/openclaw.json" \
+            "$VERIFY_DIR/root/.openclaw/openclaw.json"
           sudo cmp "$ROOTFS/etc/systemd/system/openclaw-gateway.service" \
             "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
           sudo test -x "$VERIFY_DIR/usr/local/sbin/openclaw-manager"
+          if [ "$(sudo readlink "$VERIFY_DIR/usr/local/bin/clawm" 2>/dev/null || true)" != \
+            "/usr/local/sbin/openclaw-manager" ]; then
+            echo "error: /usr/local/bin/clawm must point to /usr/local/sbin/openclaw-manager" >&2
+            exit 1
+          fi
+          sudo test -x "$VERIFY_DIR/usr/local/bin/clawm"
           sudo test -x "$VERIFY_DIR/usr/bin/openclaw"
-          sudo test ! -e "$VERIFY_DIR/home/openclaw/.openclaw/.env"
-          sudo test ! -e "$VERIFY_DIR/home/openclaw/.openclaw/.initialized"
-          sudo grep -q '^User=openclaw$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo test -x "$VERIFY_DIR/usr/bin/chromium"
+          sudo test -x "$VERIFY_DIR/usr/bin/whiptail"
+
+          SYSCTL_FILE="$VERIFY_DIR/etc/sysctl.d/99-openclaw-disable-ipv6.conf"
+          sudo test -f "$SYSCTL_FILE"
+          while IFS= read -r expected; do
+            if ! sudo grep -Fqx "$expected" "$SYSCTL_FILE"; then
+              echo "error: missing sysctl setting: $expected" >&2
+              exit 1
+            fi
+          done <<'SYSCTL_EXPECTED'
+          net.ipv6.conf.all.accept_ra = 0
+          net.ipv6.conf.default.accept_ra = 0
+          net.ipv6.conf.lo.accept_ra = 0
+          net.ipv6.conf.all.autoconf = 0
+          net.ipv6.conf.default.autoconf = 0
+          net.ipv6.conf.lo.autoconf = 0
+          net.ipv6.conf.all.router_solicitations = 0
+          net.ipv6.conf.default.router_solicitations = 0
+          net.ipv6.conf.lo.router_solicitations = 0
+          net.ipv6.conf.all.disable_ipv6 = 1
+          net.ipv6.conf.default.disable_ipv6 = 1
+          net.ipv6.conf.lo.disable_ipv6 = 1
+          SYSCTL_EXPECTED
+
+          INTERFACES_FILE="$VERIFY_DIR/etc/network/interfaces"
+          sudo test -f "$INTERFACES_FILE"
+          ACTUAL_INTERFACES="$(sudo grep -vE '^[[:space:]]*(#|$)' "$INTERFACES_FILE")"
+          EXPECTED_INTERFACES="$(printf '%s\n' 'auto lo' 'iface lo inet loopback' 'auto eth0' 'iface eth0 inet manual')"
+          if [ "$ACTUAL_INTERFACES" != "$EXPECTED_INTERFACES" ]; then
+            echo "error: template /etc/network/interfaces must be loopback + manual eth0" >&2
+            exit 1
+          fi
+          for bin in \
+            "$VERIFY_DIR/sbin/dhclient" \
+            "$VERIFY_DIR/usr/sbin/dhclient" \
+            "$VERIFY_DIR/sbin/dhcpcd" \
+            "$VERIFY_DIR/usr/sbin/dhcpcd" \
+            "$VERIFY_DIR/sbin/udhcpc" \
+            "$VERIFY_DIR/usr/sbin/udhcpc"; do
+            if sudo test -e "$bin"; then
+              echo "error: DHCP client leaked into archive: $bin" >&2
+              exit 1
+            fi
+          done
+          for unit in systemd-networkd.service systemd-networkd.socket \
+            systemd-networkd-wait-online.service; do
+            if [ "$(sudo readlink "$VERIFY_DIR/etc/systemd/system/$unit" 2>/dev/null || true)" != "/dev/null" ]; then
+              echo "error: $unit is not masked in the archive" >&2
+              exit 1
+            fi
+          done
+
+          sudo grep -Fqx '127.0.0.1 localhost openclaw' "$VERIFY_DIR/etc/hosts"
+          if sudo grep -q ':' "$VERIFY_DIR/etc/hosts"; then
+            echo "error: IPv6 entries leaked into /etc/hosts" >&2
+            exit 1
+          fi
+          if sudo grep -q ':' "$VERIFY_DIR/etc/resolv.conf"; then
+            echo "error: IPv6 nameserver leaked into /etc/resolv.conf" >&2
+            exit 1
+          fi
+          sudo test ! -e "$VERIFY_DIR/root/.openclaw/.env"
+          sudo test ! -e "$VERIFY_DIR/root/.openclaw/.initialized"
+          sudo test ! -e "$VERIFY_DIR/root/.openclaw/browser"
+          sudo test -d "$VERIFY_DIR/root/.openclaw/workspace"
+          if [ -n "$(sudo find "$VERIFY_DIR/root/.openclaw/workspace" -mindepth 1 -print -quit)" ]; then
+            echo "error: archived template workspace must be empty" >&2
+            exit 1
+          fi
+          sudo test ! -e "$VERIFY_DIR/root/openclaw-info.txt"
+          sudo test ! -e "$VERIFY_DIR/home/openclaw"
+          if sudo grep -q '^openclaw:' "$VERIFY_DIR/etc/passwd"; then
+            echo "error: openclaw account leaked into the archive" >&2
+            exit 1
+          fi
+          if sudo grep -qE '^(User|Group)=' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"; then
+            echo "error: Gateway unit must not set User= or Group= in this template" >&2
+            exit 1
+          fi
+          sudo grep -q '^WorkingDirectory=/root$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo grep -q '^Environment=HOME=/root$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo grep -q '^Environment=OPENCLAW_STATE_DIR=/root/.openclaw$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo grep -q '^Environment=OPENCLAW_CONFIG_PATH=/root/.openclaw/openclaw.json$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo grep -q '^EnvironmentFile=/root/.openclaw/.env$' "$VERIFY_DIR/etc/systemd/system/openclaw-gateway.service"
+          sudo grep -q '^WorkingDirectory=/root$' "$VERIFY_DIR/etc/systemd/system/openclaw-firstboot.service"
+          sudo grep -q '^Environment=HOME=/root$' "$VERIFY_DIR/etc/systemd/system/openclaw-firstboot.service"
+          sudo grep -q '^ConditionPathExists=!/root/.openclaw/.initialized$' "$VERIFY_DIR/etc/systemd/system/openclaw-firstboot.service"
+          if sudo grep -qE '^(User|Group)=' "$VERIFY_DIR/etc/systemd/system/openclaw-firstboot.service"; then
+            echo "error: firstboot unit must not set User= or Group= in this template" >&2
+            exit 1
+          fi
 
           OPENCLAW_INSTALLED="$(sudo jq -r '.openclawVersion' "$VERIFY_DIR/etc/openclaw-build-info.json")"
           NODE_INSTALLED="$(sudo jq -r '.nodeVersion' "$VERIFY_DIR/etc/openclaw-build-info.json")"
+          CHROMIUM_INSTALLED="$(sudo jq -r '.chromiumVersion' "$VERIFY_DIR/etc/openclaw-build-info.json")"
 
           sudo rm -rf "$VERIFY_DIR"
 
@@ -1458,14 +2286,28 @@ jobs:
 
           - OpenClaw: ${OPENCLAW_INSTALLED}
           - Node.js: ${NODE_INSTALLED} (NodeSource 24.x LTS)
+          - Chromium: ${CHROMIUM_INSTALLED} (Debian 13 \`chromium\` package)
           - Debian: 13 (trixie), amd64
           - Template version: ${VERSION}
           - Built: $(date -u +'%Y-%m-%dT%H:%M:%SZ')
 
-          This is a Proxmox VE LXC template (tar.gz rootfs). The Gateway runs as the
-          unprivileged \`openclaw\` account under \`openclaw-gateway.service\`; it does not
-          run as root. No model API key or Gateway token is baked into the image. The
-          Gateway token is generated on first boot.
+          This is a Proxmox VE LXC template (tar.gz rootfs). Everything inside the
+          container runs as root: \`openclaw-gateway.service\`, \`openclaw-manager\`,
+          \`clawm\`, OpenClaw CLI commands and agent tools. No \`openclaw\` account is created and
+          the Gateway systemd unit has no \`User=\`/\`Group=\`. This is an intentional
+          template customization; upstream OpenClaw documentation states that a root
+          Gateway and agent setup is unsafe and unsupported in its system-unit setup,
+          so keep the container isolated.
+
+          The image includes Debian 13's real Chromium browser (\`/usr/bin/chromium\`).
+          The shipped config enables the bundled browser plugin and sets
+          \`browser.executablePath\` to \`/usr/bin/chromium\`, with \`headless: true\` and
+          \`noSandbox: true\` (required because the Gateway runs as root). No model API
+          key, Gateway token, device identity or SQLite state is baked into the image.
+          The Gateway token is generated on first boot in \`/root/.openclaw/.env\`.
+          Run \`clawm\` inside the container to open the whiptail-based interactive
+          management panel (status, access info, dashboard pairing, service control,
+          logs, devices, configure/onboard, doctor, backup and update).
 
           ## Import
 
@@ -1474,29 +2316,126 @@ jobs:
             --hostname openclaw \\
             --cores 2 --memory 4096 --swap 2048 \\
             --rootfs local-lvm:16 \\
-            --net0 name=eth0,bridge=vmbr0,ip=dhcp \\
+            --net0 name=eth0,bridge=vmbr0,ip=10.0.0.50/24,gw=10.0.0.1 \\
+            --nameserver 1.1.1.1 \\
             --unprivileged 1 --features nesting=1 --onboot 1
           pct start 100
           pct exec 100 -- openclaw-info
           \`\`\`
 
+          Replace \`10.0.0.50/24\`, \`10.0.0.1\` and \`1.1.1.1\` with your LAN's static
+          IPv4 address, IPv4 gateway and an IPv4-only DNS server. Do not use
+          \`ip=dhcp\`. Leave IPv6 unconfigured: omit \`ip6\`/\`gw6\` on the CLI, or in
+          the Proxmox VE GUI leave IPv6 on Static with empty fields (do not choose
+          SLAAC or DHCP). The template has no DHCP client package or binary,
+          \`systemd-networkd\` is masked, and the shipped \`eth0\` stanza is
+          \`iface eth0 inet manual\`. Proxmox VE rewrites
+          \`/etc/network/interfaces\` and \`/etc/resolv.conf\` at container start from
+          the CT network/DNS settings, so configure the address only in Proxmox VE.
+          A DHCP request will fail by design instead of assigning an address.
+
           Adjust the storage, bridge, network and container ID for your host. 2 GB RAM is
-          the practical minimum; 4 GB is recommended. Plan on at least 8 GB of disk, and
-          16 GB if the agent will keep large workspaces.
+          the practical minimum; 4 GB is recommended, especially with Chromium. Plan on
+          at least 8 GB of disk, and 16 GB recommended for browser downloads, build
+          artifacts and large workspaces.
+
+          IPv6 and SLAAC are disabled inside the container at boot by
+          \`/etc/sysctl.d/99-openclaw-disable-ipv6.conf\`: \`disable_ipv6=1\`,
+          \`accept_ra=0\`, \`autoconf=0\` and \`router_solicitations=0\` for \`all\`,
+          \`default\` and \`lo\`. \`/etc/hosts\` is IPv4-only, and the template ships
+          \`/etc/resolv.conf\` with IPv4-only \`1.1.1.1\`; because Proxmox VE rewrites
+          \`/etc/resolv.conf\` on every start, also set the container's DNS servers to
+          IPv4-only addresses in Proxmox VE. After boot, verify:
+
+          \`\`\`bash
+          sysctl net.ipv6.conf.all.disable_ipv6 net.ipv6.conf.default.disable_ipv6 net.ipv6.conf.lo.disable_ipv6
+          sysctl net.ipv6.conf.all.accept_ra net.ipv6.conf.default.accept_ra net.ipv6.conf.lo.accept_ra
+          sysctl net.ipv6.conf.all.autoconf net.ipv6.conf.default.autoconf net.ipv6.conf.lo.autoconf
+          sysctl net.ipv6.conf.all.router_solicitations net.ipv6.conf.default.router_solicitations net.ipv6.conf.lo.router_solicitations
+          ip -4 -brief addr
+          ip -6 -brief addr
+          \`\`\`
+
+          All three \`disable_ipv6\` values must print \`1\`, every \`accept_ra\`,
+          \`autoconf\` and \`router_solicitations\` value must print \`0\`, and \`ip -6\`
+          should show no addresses. \`openclaw-status\` also prints the live network
+          policy values.
+
+          ## Included software
+
+          Besides Chromium, Node.js/npm and OpenClaw, the image ships a broad Debian 13
+          CLI toolkit (installed with \`--no-install-recommends\`, so there is no desktop
+          stack and no DHCP client):
+
+          - Network/transfer: wget, curl, aria2, httpie, lftp, rsync, openssh-client,
+            sshpass, netcat-openbsd, socat, telnet, iperf3, bind9-dnsutils (dig,
+            nslookup, host), iputils-ping, iputils-tracepath, iputils-arping,
+            traceroute, mtr-tiny, whois, ethtool, net-tools, nmap, tcpdump, nftables,
+            iptables, ipcalc, iftop, nethogs, bmon, nload, speedtest-cli.
+          - Archives/files: zip, unzip, 7zip/p7zip-full, unrar-free, bzip2, lz4, cpio,
+            xz-utils, zstd, tar, gzip, genisoimage, squashfs-tools, libarchive-tools,
+            tree, ncdu, duf, file, less, dos2unix, patch, pv, moreutils.
+          - Editors/shells/terminal: vim, nano, neovim, zsh, fish, tmux, screen, mc,
+            bash-completion, fzf, zoxide, eza, whiptail (clawm management panel),
+            man-db, manpages, manpages-dev.
+          - Monitoring/diagnostics: procps, psmisc, util-linux, htop, btop, iotop,
+            sysstat, lsof, strace, ltrace, gdb, bc, time.
+          - Development/data: git, git-lfs, gh, shellcheck, build-essential, gcc, g++,
+            make, cmake, ninja-build, pkg-config, autoconf, automake, libtool, python3,
+            python3-pip, python3-venv, python3-dev, python3-yaml, python3-requests,
+            sqlite3, libsqlite3-dev, libssl-dev, libffi-dev, libxml2-dev,
+            libxslt1-dev, mariadb-client, postgresql-client, redis-tools, jq, yq,
+            ripgrep, fd-find, bat, silversearcher-ag, xmlstarlet.
+          - Documents/fonts: poppler-utils, qpdf, imagemagick, html2text, w3m,
+            fonts-noto-cjk, fonts-noto-core, fonts-liberation, fonts-noto-color-emoji,
+            fonts-dejavu-core.
 
           ## First login
 
-          \`openclaw-info\` prints the Control UI URL and the Gateway token. Open
-          \`http://<container-ip>:18789\` and enter the token. If the browser asks for
-          device pairing, approve it on the container:
+          \`openclaw-info\` (or \`clawm\` -> Info) prints the Control UI URL and the
+          Gateway token. Open \`http://<container-ip>:18789\` and enter the token. If
+          the browser asks for device pairing, approve it on the container:
 
           \`\`\`bash
           pct exec 100 -- openclaw-devices list
           pct exec 100 -- openclaw-devices approve <REQUEST_ID>
           \`\`\`
 
-          On the Gateway host, \`openclaw-dashboard\` prints a one-time owner pairing URL
-          (valid for 10 minutes).
+          On the Gateway host, \`openclaw-dashboard\` (or \`clawm\` -> Dashboard) prints a
+          one-time owner pairing URL (valid for 10 minutes).
+
+          ## Management panel
+
+          For a menu-driven interface, run \`clawm\` in an interactive terminal inside
+          the container:
+
+          \`\`\`bash
+          pct enter 100
+          clawm
+          \`\`\`
+
+          \`clawm\` opens the \`whiptail\`-based OpenClaw management panel and requires
+          root plus an interactive TTY (\`pct enter\` or SSH). Without a TTY it exits
+          with an error explaining how to get an interactive shell. The main menu
+          provides:
+
+          - Status: versions, network policy, Gateway service, probes, config and logs
+          - Info: Control UI URL, Gateway token and first-login commands
+          - Dashboard: one-time owner pairing URL (valid for 10 minutes)
+          - Start / Stop / Restart: Gateway control with \`/readyz\` readiness wait
+          - Logs: follow \`openclaw-gateway.service\` logs (Ctrl-C returns to the panel)
+          - Devices: list/preview/approve/reject requests; remove or rename devices
+          - Configure / Onboard: interactive wizards, then offer a Gateway restart
+          - Doctor: read-only JSON report or interactive doctor
+          - Backup: create and verify a state backup in \`/var/backups/openclaw\`
+          - Update: latest or exact version, with verified backup and rollback
+          - Exit: leave the panel
+
+          Use arrow keys and Enter; Esc/Cancel returns to the parent menu (or exits
+          from the main menu). Long command output is shown with \`less\`: press \`q\`
+          to return. Ctrl-C interrupts an interactive wizard or log follow and
+          returns to the panel. The same actions remain available non-interactively
+          through \`openclaw-manager <command>\` and the \`openclaw-*\` shortcuts.
 
           ## Configure a model
 
@@ -1506,26 +2445,46 @@ jobs:
           openclaw-restart
           \`\`\`
 
-          \`openclaw-configure\` runs \`openclaw configure\` as the \`openclaw\` account.
+          \`openclaw-configure\` runs \`openclaw configure\` as root with state and config
+          in \`/root/.openclaw\`.
+
+          ## Browser automation
+
+          Debian's Chromium is preinstalled and configured for OpenClaw's bundled
+          browser plugin. The default \`openclaw\` profile launches it headless with
+          \`--no-sandbox\` through \`browser.noSandbox: true\`; \`extraArgs\` adds
+          \`--disable-dev-shm-usage\` for LXC container shared-memory limits.
+
+          \`\`\`bash
+          openclaw browser --browser-profile openclaw start
+          openclaw browser --browser-profile openclaw doctor
+          openclaw browser --browser-profile openclaw status
+          openclaw browser --browser-profile openclaw open https://example.com
+          \`\`\`
 
           ## Operations
 
           \`\`\`bash
-          openclaw-status              # service, probes, config and recent logs
+          clawm                        # interactive management panel
+          openclaw-status              # versions, network policy, service, probes and logs
           openclaw-logs                # journalctl -u openclaw-gateway.service -f
           openclaw-restart             # restart and wait for /readyz
-          openclaw-policy              # show exec permission policy
-          openclaw-policy auto         # deny|allowlist|ask|auto|full
           openclaw-backup              # verified state backup
           openclaw-update              # update to latest, with rollback
-          openclaw-update 2026.11.6    # update to an exact version
+          openclaw-update 2026.12.16   # update to an exact version
           apt-get update && apt-get install --only-upgrade nodejs   # Node 24.x updates
           \`\`\`
+
+          This template does not ship separate policy/approvals switching shortcuts.
+          Change permission modes with
+          \`openclaw config set tools.exec.mode <mode>\` followed by \`openclaw-restart\`,
+          or use the Control UI session permission picker.
 
           The unit follows the documented Linux service policy: \`Restart=always\`,
           \`RestartPreventExitStatus=78\`, \`TimeoutStopSec=330\`, \`KillMode=mixed\`,
           \`Delegate=yes\`, and the external-supervisor environment used by
-          \`openclaw-gateway.service\`.
+          \`openclaw-gateway.service\`. It intentionally omits \`User=\` so the service
+          runs as root.
 
           ## Security notes
 
@@ -1535,11 +2494,19 @@ jobs:
             TLS reverse proxy for access outside a trusted network. When the UI is
             served from a public hostname, set \`gateway.controlUi.allowedOrigins\` (or
             \`gateway.publicOrigin\`) to that origin.
-          - Agent commands run as the \`openclaw\` account inside the container, not as
-            root. LXC isolation is not a security boundary against a malicious agent.
+          - Everything in the container, including the Gateway, agent commands and
+            Chromium, runs as root. Upstream OpenClaw docs state that running the
+            Gateway and agent commands as root is unsafe and unsupported in their
+            system-unit setup; this template follows the operator's explicit root-only
+            requirement. LXC isolation is not a security boundary against a malicious
+            agent, so only install trusted plugins and models.
+          - Chromium runs headless with \`noSandbox: true\` because it runs as root.
+            Treat the browser profile and downloaded files as sensitive, and do not
+            expose the Gateway (18789), browser control service (18791) or CDP ports
+            (18800-18899) to untrusted networks.
           - The shipped config uses \`tools.exec.mode: "auto"\` (the documented recommended
-            default). Switch to \`full\` only for a trusted host with matching host
-            approvals; \`openclaw-policy full\` configures both layers.
+            default). Change it with \`openclaw config set tools.exec.mode <mode>\`
+            followed by \`openclaw-restart\`, or use the Control UI permission picker.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -1574,6 +2541,7 @@ jobs:
           echo "=================================================="
           echo "OpenClaw:        $OPENCLAW_INSTALLED"
           echo "Node.js:         $NODE_INSTALLED"
+          echo "Chromium:        $CHROMIUM_INSTALLED"
           echo "Template:        $IMAGE_PATH"
           echo "Checksum:        $IMAGE_PATH.sha256"
           echo "Release:         $TAG"
