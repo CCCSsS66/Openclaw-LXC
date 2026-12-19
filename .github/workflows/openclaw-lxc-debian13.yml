@@ -79,12 +79,17 @@ name: Build OpenClaw LXC Debian 13 Template
 #     SSH/network diagnostics, archive tools, editors/shells, monitoring,
 #     compilers/build tools, Python, SQLite, document/PDF tools, search tools,
 #     whiptail and CJK/emoji fonts.
-#   * Typing 'clawm' opens the whiptail-based interactive management panel
-#     (openclaw-manager panel). It provides status, access URL/token, one-time
-#     dashboard pairing, Gateway start/stop/restart, live logs, device pairing
-#     management (list/approve/reject/remove/rename), configure, onboard,
-#     doctor, verified backup and update with rollback. The openclaw-*
-#     shortcuts remain available for non-interactive and scripted use.
+#   * Typing 'clawm' opens the English-only whiptail-based interactive
+#     management panel (openclaw-manager panel). It provides status, access
+#     URL/token, one-time dashboard pairing, Gateway start/stop/restart, live
+#     logs, device pairing management (list/approve/reject/remove/rename),
+#     configure, advanced one-click API setup (connectivity test, backup,
+#     validation with rollback and optional Gateway restart), onboard, doctor,
+#     verified backup and update with rollback. Command output is printed
+#     directly to the terminal like cat; no pager or editor is opened. 'clawm'
+#     is the only installed user shortcut; no openclaw-* shortcuts are shipped.
+#     Internal openclaw-manager commands are reserved for the systemd units,
+#     build steps and root diagnostics.
 #   * Debian 13's "chromium" package is a real Chromium build (not Ubuntu's
 #     snap wrapper), with fonts installed for headless page rendering. No
 #     Playwright browser download is required.
@@ -290,10 +295,10 @@ jobs:
           # =============================================================================
           # OpenClaw Debian 13 LXC manager
           #
-          # Installed at /usr/local/sbin/openclaw-manager and exposed through the
-          # /usr/local/bin/openclaw-* shortcuts. Running 'clawm' opens the interactive
-          # whiptail management panel (implemented below as 'panel'). Per this
-          # template's contract the Gateway and every OpenClaw CLI operation run
+          # Installed at /usr/local/sbin/openclaw-manager. The only installed user
+          # shortcut is /usr/local/bin/clawm, which opens the interactive whiptail
+          # management panel (implemented below as 'panel'). Per this template's
+          # contract the Gateway and every OpenClaw CLI operation run
           # directly as root under openclaw-gateway.service; no "openclaw" account is
           # created. Upstream docs state that a root Gateway/agent setup is unsafe and
           # unsupported for production; this is a deliberate operator customization.
@@ -425,22 +430,20 @@ jobs:
               fi
               echo
               echo "Gateway token:"
-              echo "  ${token:-not generated yet (run: openclaw-manager firstboot)}"
+              echo "  ${token:-not generated yet (generated automatically on first boot)}"
               echo
               echo "First browser login:"
               echo "  1. Open the Control UI and enter the token above."
-              echo "  2. If the browser asks for pairing, run: openclaw-devices list"
-              echo "  3. Approve the request: openclaw-devices approve <REQUEST_ID>"
-              echo "     On this host you can also run openclaw-dashboard for a one-time"
-              echo "     owner pairing URL (valid for 10 minutes)."
+              echo "  2. If the browser asks for pairing, run in the container:"
+              echo "       openclaw devices list"
+              echo "       openclaw devices approve <REQUEST_ID>"
+              echo "     or open clawm -> Devices."
+              echo "  3. Open clawm -> Dashboard for a one-time owner pairing URL"
+              echo "     (valid for 10 minutes)."
               echo
               echo "Common commands:"
               echo "  clawm                open the interactive management panel"
-              echo "  openclaw-configure   configure models and API keys"
-              echo "  openclaw-status      service, probes, config and recent logs"
-              echo "  openclaw-logs        follow Gateway logs"
-              echo "  openclaw-restart     restart and wait for readiness"
-              echo "  openclaw-update      update OpenClaw (verified backup first)"
+              echo "  openclaw --help      upstream OpenClaw CLI"
               echo
               echo "State directory: $STATE_DIR"
               echo "Workspace:       $STATE_DIR/workspace"
@@ -635,7 +638,7 @@ jobs:
             fi
 
             if ! run_openclaw "$OPENCLAW_BIN" doctor --fix --non-interactive; then
-              warn "doctor --fix reported issues; see 'openclaw-doctor --json'"
+              warn "doctor --fix reported issues; open clawm -> Doctor -> Report for details"
             fi
 
             systemctl daemon-reload || warn "systemctl daemon-reload failed"
@@ -692,8 +695,8 @@ jobs:
             echo
             echo "Open this one-time owner URL within 10 minutes in the browser you want"
             echo "to pair. Treat it as a credential: it contains a bootstrap token."
-            echo "If the browser is already paired, use 'openclaw-devices list' and"
-            echo "'openclaw-devices approve <REQUEST_ID>' instead."
+            echo "If the browser is already paired, open clawm -> Devices, or run"
+            echo "'openclaw devices list' and 'openclaw devices approve <REQUEST_ID>'."
           }
 
           # -----------------------------------------------------------------------------
@@ -957,20 +960,184 @@ jobs:
             fi
           }
 
-          panel_pager() {
+          panel_output() {
             local file="$1"
             if [ ! -s "$file" ]; then
               panel_msg "OpenClaw Panel" "The command produced no output."
               return 0
             fi
             clear 2>/dev/null || true
-            if command -v less >/dev/null 2>&1; then
-              LESSSECURE=1 LESSHISTFILE=- less -R "$file" || true
+            cat "$file" 2>/dev/null || true
+            printf '\nPress Enter to return to the panel... '
+            read -r _ || true
+            printf '\n'
+          }
+
+          panel_prompt_password() {
+            local title="$1" text="$2"
+            whiptail --title "$title" --backtitle "OpenClaw Debian 13 LXC" \
+              --passwordbox "$text" 0 0 3>&1 1>&2 2>&3 || return 1
+          }
+
+          panel_mask_secret() {
+            local value="${1:-}"
+            local length="${#value}"
+            if [ "$length" -le 8 ]; then
+              printf '********'
             else
-              cat "$file" 2>/dev/null || true
-              printf '\nPress Enter to return to the panel... '
-              read -r _ || true
+              printf '%s****%s' "${value:0:4}" "${value: -4}"
             fi
+          }
+
+          panel_normalize_base_url() {
+            local value
+            value="$(panel_trim "${1:-}")"
+            value="${value%/}"
+            case "$value" in
+              */chat/completions)
+                value="${value%/chat/completions}"
+                ;;
+            esac
+            printf '%s' "${value%/}"
+          }
+
+          panel_valid_base_url() {
+            local url="$1" authority port
+            if [[ ! "$url" =~ ^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$ ]]; then
+              return 1
+            fi
+            authority="${url#*://}"
+            authority="${authority%%/*}"
+            if [[ ! "$authority" =~ ^[A-Za-z0-9._-]+(:[0-9]{1,5})?$ ]]; then
+              return 1
+            fi
+            if [[ "$authority" == *:* ]]; then
+              port="${authority##*:}"
+              if [ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; then
+                return 1
+              fi
+            fi
+            return 0
+          }
+
+          panel_provider_env_key() {
+            local provider="$1" digest=""
+            digest="$(printf '%s' "$provider" | sha256sum | cut -c1-64 | tr '[:lower:]' '[:upper:]')" ||
+              return 1
+            [ "${#digest}" -eq 64 ] || return 1
+            printf 'OPENCLAW_PROVIDER_API_KEY_%s' "$digest"
+          }
+
+          panel_read_env_value() {
+            local key="$1" value=""
+            case "$key" in
+              OPENCLAW_GATEWAY_TOKEN) ;;
+              OPENCLAW_PROVIDER_API_KEY | OPENCLAW_PROVIDER_API_KEY_*) ;;
+              *) return 0 ;;
+            esac
+            [ -s "$ENV_FILE" ] || return 0
+            value="$(sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1 || true)"
+            if [ "${#value}" -ge 2 ]; then
+              if [ "${value:0:1}" = "'" ] && [ "${value: -1}" = "'" ]; then
+                value="${value:1:${#value}-2}"
+              elif [ "${value:0:1}" = '"' ] && [ "${value: -1}" = '"' ]; then
+                value="${value:1:${#value}-2}"
+              fi
+            fi
+            printf '%s' "$value"
+          }
+
+          panel_write_env_value() {
+            local key="$1" value="$2" dir tmp rc=0
+            if [ "$key" != "OPENCLAW_GATEWAY_TOKEN" ]; then
+              if [[ ! "$key" =~ ^OPENCLAW_PROVIDER_API_KEY(_[A-F0-9]{64})?$ ]]; then
+                return 1
+              fi
+            fi
+            [ -n "$value" ] || return 1
+            if [[ "$value" =~ [[:cntrl:]] ]] || [[ "$value" == *"'"* ]]; then
+              return 1
+            fi
+            dir="$(dirname "$ENV_FILE")"
+            if ! install -d -o root -g root -m 0700 "$dir"; then
+              return 1
+            fi
+            if [ ! -e "$ENV_FILE" ]; then
+              if ! install -o root -g root -m 0600 /dev/null "$ENV_FILE"; then
+                return 1
+              fi
+            fi
+            tmp="$(mktemp "$dir/.env.XXXXXX")" || return 1
+            if ! chmod 600 "$tmp"; then
+              rm -f "$tmp" 2>/dev/null || true
+              return 1
+            fi
+            grep -v "^${key}=" "$ENV_FILE" >"$tmp" 2>/dev/null || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              rm -f "$tmp" 2>/dev/null || true
+              return 1
+            fi
+            if ! printf "%s='%s'\n" "$key" "$value" >>"$tmp"; then
+              rm -f "$tmp" 2>/dev/null || true
+              return 1
+            fi
+            if ! chown root:root "$tmp" ||
+              ! chmod 600 "$tmp" ||
+              ! mv "$tmp" "$ENV_FILE"; then
+              rm -f "$tmp" 2>/dev/null || true
+              return 1
+            fi
+            if ! chown root:root "$ENV_FILE" || ! chmod 600 "$ENV_FILE"; then
+              return 1
+            fi
+            return 0
+          }
+
+          panel_render_provider_config() {
+            local api_flavor="$1" provider_id="$2" base_url="$3" api_key_ref="$4"
+            local model_id="$5" model_reasoning="$6" primary_model="$7"
+            local input_json="$8" output_json="$9"
+            jq \
+              --arg id "$provider_id" \
+              --arg baseUrl "$base_url" \
+              --arg apiKeyRef "$api_key_ref" \
+              --arg apiFlavor "$api_flavor" \
+              --arg model "$model_id" \
+              --arg primaryModel "$primary_model" \
+              --argjson reasoning "$model_reasoning" \
+              '
+              .models = ((.models // {}) + { mode: "merge" }) |
+              .models.providers = ((.models.providers // {}) + {}) |
+              .models.providers[$id] = (
+                (((.models.providers[$id] // {}) | del(.models?)) +
+                  {
+                    baseUrl: $baseUrl,
+                    apiKey: $apiKeyRef,
+                    auth: "api-key",
+                    api: $apiFlavor
+                  }) as $provider |
+                ((((.models.providers[$id] // {}).models) // [])) as $models |
+                ($models | map(select(.id == $model)) | .[0] // {}) as $old |
+                $provider + {
+                  models: (
+                    ($models | map(select(.id != $model))) +
+                    [($old + {
+                      id: $model,
+                      name: ($old.name // $model),
+                      input: ($old.input // ["text"]),
+                      reasoning: $reasoning
+                    })]
+                  )
+                }
+              ) |
+              .agents = ((.agents // {}) + {}) |
+              .agents.defaults = ((.agents.defaults // {}) + {}) |
+              .agents.defaults.model = (
+                (if (.agents.defaults.model? | type) == "object" then .agents.defaults.model
+                 elif (.agents.defaults.model? | type) == "string" then { primary: .agents.defaults.model }
+                 else {} end) + { primary: $primaryModel }
+              )
+              ' "$input_json" >"$output_json"
           }
 
           panel_status() {
@@ -979,7 +1146,7 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               printf '\n[panel] show_status exited with status %s\n' "$rc" >>"$file"
             fi
-            panel_pager "$file"
+            panel_output "$file"
           }
 
           panel_info() {
@@ -988,7 +1155,7 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               printf '\n[panel] show_info exited with status %s\n' "$rc" >>"$file"
             fi
-            panel_pager "$file"
+            panel_output "$file"
           }
 
           panel_dashboard() {
@@ -998,7 +1165,7 @@ jobs:
               printf '[panel] dashboard command exited with status %s\n' "$rc" >"$file"
             fi
             if [ -s "$file" ]; then
-              panel_pager "$file"
+              panel_output "$file"
             else
               panel_msg "Dashboard URL" \
                 "Could not generate a dashboard pairing URL. Make sure the Gateway is running."
@@ -1032,7 +1199,7 @@ jobs:
                 echo "=== Command output ==="
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
-              panel_pager "$log.full"
+              panel_output "$log.full"
             fi
           }
 
@@ -1059,7 +1226,7 @@ jobs:
                 echo "=== Command output ==="
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
-              panel_pager "$log.full"
+              panel_output "$log.full"
             fi
           }
 
@@ -1077,7 +1244,7 @@ jobs:
                 printf 'Gateway restart failed (exit %s).\n\n' "$rc"
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
-              panel_pager "$log.full"
+              panel_output "$log.full"
             fi
           }
 
@@ -1105,7 +1272,7 @@ jobs:
               printf '\n[panel] openclaw devices exited with status %s\n' "$rc" >>"$file"
             fi
             if [ -s "$file" ]; then
-              panel_pager "$file"
+              panel_output "$file"
             else
               panel_msg "$title" "The command produced no output (exit $rc)."
             fi
@@ -1135,7 +1302,7 @@ jobs:
                   run_openclaw "$OPENCLAW_BIN" devices approve --latest \
                     >"$file" 2>&1 || rc=$?
                   if [ -s "$file" ]; then
-                    panel_pager "$file"
+                    panel_output "$file"
                   else
                     panel_msg "Devices" "No pending pairing request was found (exit $rc)."
                   fi
@@ -1212,6 +1379,295 @@ jobs:
             done
           }
 
+          panel_api_setup() {
+            local firstboot_log="$panel_tmp/api-firstboot.log"
+            local firstboot_rc=0
+            local provider_default provider_id
+            local old_base_url old_model old_reasoning existing_ref candidate_env api_key_env existing_key
+            local api_key_ref base_url model_id reasoning_default model_reasoning
+            local api_key chat_url test_body response error http_code
+            local suffix api_config_backup api_env_backup
+            local candidate_api validated="" validate_log tmp_candidate primary_model result_file
+
+            if [ ! -f "$CONFIG_FILE" ] || ! jq empty "$CONFIG_FILE" >/dev/null 2>&1; then
+              panel_msg "API Setup" "The OpenClaw config is missing or invalid: $CONFIG_FILE"
+              return 0
+            fi
+
+            ( firstboot ) >"$firstboot_log" 2>&1 || firstboot_rc=$?
+            if [ "$firstboot_rc" -ne 0 ]; then
+              {
+                printf 'Could not prepare the OpenClaw state (exit %s).\n\n' "$firstboot_rc"
+                cat "$firstboot_log" 2>/dev/null || true
+              } >"$panel_tmp/api-firstboot-error.txt" 2>&1
+              panel_output "$panel_tmp/api-firstboot-error.txt"
+              return 0
+            fi
+
+            provider_default="$(jq -r '
+              if (.models.providers? | type) == "object" then
+                (if .models.providers.custom then "custom"
+                 else ((.models.providers | keys_unsorted | .[0]) // "custom") end)
+              else "custom" end
+            ' "$CONFIG_FILE" 2>/dev/null || printf 'custom')"
+            [ -n "$provider_default" ] || provider_default="custom"
+
+            if ! provider_id="$(panel_input "API Setup - Provider ID" \
+              "Provider ID to create or update (letters, digits, underscore, hyphen). Examples: custom, deepseek, grok." \
+              "$provider_default")"; then
+              return 0
+            fi
+            provider_id="$(panel_trim "$provider_id")"
+            [ -n "$provider_id" ] || provider_id="$provider_default"
+            if [[ ! "$provider_id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+              panel_msg "API Setup" \
+                "Invalid Provider ID '$provider_id'. Use only letters, digits, underscores and hyphens."
+              return 0
+            fi
+
+            old_base_url="$(jq -r --arg id "$provider_id" \
+              '(.models.providers[$id].baseUrl // "") | if type == "string" then . else "" end' \
+              "$CONFIG_FILE" 2>/dev/null || true)"
+            old_model="$(jq -r --arg id "$provider_id" \
+              '((.models.providers[$id].models // [])[0].id // "") | if type == "string" then . else "" end' \
+              "$CONFIG_FILE" 2>/dev/null || true)"
+            old_reasoning="$(jq -r --arg id "$provider_id" \
+              '(((.models.providers[$id].models // [])[0].reasoning) // false) | if type == "boolean" then tostring else "false" end' \
+              "$CONFIG_FILE" 2>/dev/null || true)"
+            existing_ref="$(jq -r --arg id "$provider_id" \
+              '(.models.providers[$id].apiKey // "") | if type == "string" then . else "" end' \
+              "$CONFIG_FILE" 2>/dev/null || true)"
+
+            api_key_env=""
+            if [[ "$existing_ref" =~ ^\$\{([A-Z][A-Z0-9_]*)\}$ ]]; then
+              candidate_env="${BASH_REMATCH[1]}"
+              if [ "$candidate_env" = "OPENCLAW_PROVIDER_API_KEY" ] || \
+                [[ "$candidate_env" =~ ^OPENCLAW_PROVIDER_API_KEY_[A-F0-9]{64}$ ]]; then
+                api_key_env="$candidate_env"
+              fi
+            fi
+            if [ -z "$api_key_env" ]; then
+              api_key_env="$(panel_provider_env_key "$provider_id" || true)"
+            fi
+            if [ -z "$api_key_env" ]; then
+              panel_msg "API Setup" "Could not derive an environment variable name for the API key."
+              return 0
+            fi
+            existing_key="$(panel_read_env_value "$api_key_env")"
+
+            if ! base_url="$(panel_input "API Setup - Base URL" \
+              "Base URL including /v1 when required (for example https://api.deepseek.com/v1). A trailing /chat/completions is removed automatically." \
+              "$old_base_url")"; then
+              return 0
+            fi
+            base_url="$(panel_normalize_base_url "$base_url")"
+            if [ -z "$base_url" ]; then
+              panel_msg "API Setup" "Base URL cannot be empty."
+              return 0
+            fi
+            if ! panel_valid_base_url "$base_url"; then
+              panel_msg "API Setup" \
+                "Invalid Base URL. Enter a plain http:// or https:// URL without credentials, query string or fragment."
+              return 0
+            fi
+
+            if ! model_id="$(panel_input "API Setup - Model ID" \
+              "Model ID served by this provider (for example gpt-4.1, deepseek-chat or grok-4)." \
+              "$old_model")"; then
+              return 0
+            fi
+            model_id="$(panel_trim "$model_id")"
+            if [ -z "$model_id" ] || [[ ! "$model_id" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
+              panel_msg "API Setup" \
+                "Model ID must be non-empty and use only letters, digits, dot, underscore, colon, slash or hyphen."
+              return 0
+            fi
+
+            reasoning_default="no"
+            [ "$old_reasoning" = "true" ] && reasoning_default="yes"
+            if panel_confirm "API Setup - Reasoning" \
+              "Does model '$model_id' support reasoning/thinking metadata?" "$reasoning_default"; then
+              model_reasoning="true"
+            else
+              model_reasoning="false"
+            fi
+
+            if [ -n "$existing_key" ]; then
+              if ! api_key="$(panel_prompt_password "API Setup - API Key" \
+                "Saved key for $provider_id: $(panel_mask_secret "$existing_key"). Enter a new key, or leave blank to keep the saved key.")"; then
+                return 0
+              fi
+              api_key="$(panel_trim "$api_key")"
+              [ -n "$api_key" ] || api_key="$existing_key"
+            else
+              if ! api_key="$(panel_prompt_password "API Setup - API Key" \
+                "Enter the API key for $provider_id. It is stored only in $ENV_FILE with mode 0600.")"; then
+                return 0
+              fi
+              api_key="$(panel_trim "$api_key")"
+            fi
+            if [ -z "$api_key" ]; then
+              panel_msg "API Setup" "API Key cannot be empty."
+              return 0
+            fi
+            if [[ "$api_key" =~ [[:cntrl:]] ]] || [[ "$api_key" == *"'"* ]]; then
+              panel_msg "API Setup" \
+                "The API key contains unsupported control characters or a single quote."
+              return 0
+            fi
+            printf -v api_key_ref '${%s}' "$api_key_env"
+
+            chat_url="$base_url/chat/completions"
+            test_body="$panel_tmp/api-test-body.json"
+            response="$panel_tmp/api-response.json"
+            error="$panel_tmp/api-error.log"
+            if ! jq -nc --arg model "$model_id" \
+              '{model: $model, messages: [{role: "user", content: "Please reply with OK only."}], max_tokens: 32, stream: false}' \
+              >"$test_body"; then
+              panel_msg "API Setup" "Could not build the API test request."
+              return 0
+            fi
+            : >"$response"
+            : >"$error"
+            whiptail --title "API Setup" --backtitle "OpenClaw Debian 13 LXC" \
+              --infobox "Testing $chat_url with model $model_id..." 8 70 || true
+            http_code="$({
+              curl -sS --connect-timeout 10 --max-time 60 \
+                -o "$response" -w '%{http_code}' \
+                -H "Authorization: Bearer $api_key" \
+                -H "Content-Type: application/json" \
+                --data-binary @"$test_body" \
+                "$chat_url"
+            } 2>"$error" || true)"
+            if [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; then
+              {
+                printf 'API connectivity test failed (HTTP %s).\n\n' "${http_code:-no response}"
+                if [ -s "$error" ]; then
+                  echo "=== curl error ==="
+                  head -n 100 "$error" || true
+                  echo
+                fi
+                if [ -s "$response" ]; then
+                  echo "=== Response body ==="
+                  head -n 200 "$response" || true
+                  echo
+                fi
+                echo "You can save the configuration anyway if the endpoint uses different"
+                echo "authentication, supports only the Responses protocol, or is currently unreachable."
+              } >"$panel_tmp/api-test-failure.txt" 2>&1
+              panel_output "$panel_tmp/api-test-failure.txt"
+              if ! panel_confirm "API test failed" \
+                "The API connectivity test did not succeed. Save the configuration anyway?" no; then
+                return 0
+              fi
+            fi
+
+            if ! install -d -o root -g root -m 0700 "$BACKUP_DIR"; then
+              panel_msg "API Setup" \
+                "Could not create backup directory $BACKUP_DIR. No changes were made."
+              return 0
+            fi
+            suffix="$(date -u +%Y%m%d-%H%M%S 2>/dev/null || true)-$$"
+            api_config_backup="$BACKUP_DIR/openclaw-config-$suffix.json"
+            api_env_backup="$BACKUP_DIR/openclaw-env-$suffix"
+            if ! cp -a "$CONFIG_FILE" "$api_config_backup" ||
+              ! chmod 600 "$api_config_backup" ||
+              ! cp -a "$ENV_FILE" "$api_env_backup" ||
+              ! chmod 600 "$api_env_backup"; then
+              rm -f "$api_config_backup" "$api_env_backup" 2>/dev/null || true
+              panel_msg "API Setup" \
+                "Could not back up the current configuration. No changes were made."
+              return 0
+            fi
+
+            if ! panel_write_env_value "$api_key_env" "$api_key"; then
+              panel_msg "API Setup" \
+                "Could not update $ENV_FILE. The configuration was not changed."
+              return 0
+            fi
+
+            primary_model="$provider_id/$model_id"
+            validate_log="$panel_tmp/api-validate.log"
+            tmp_candidate="$panel_tmp/api-candidate.json"
+            : >"$validate_log"
+            for candidate_api in openai-completions openai-responses; do
+              printf '\n=== Trying API protocol: %s ===\n' "$candidate_api" >>"$validate_log"
+              if ! panel_render_provider_config \
+                "$candidate_api" "$provider_id" "$base_url" "$api_key_ref" \
+                "$model_id" "$model_reasoning" "$primary_model" \
+                "$api_config_backup" "$tmp_candidate"; then
+                printf 'Failed to render candidate openclaw.json.\n' >>"$validate_log"
+                continue
+              fi
+              if ! cp "$tmp_candidate" "$STATE_DIR/.openclaw.json.candidate" ||
+                ! chown root:root "$STATE_DIR/.openclaw.json.candidate" ||
+                ! chmod 600 "$STATE_DIR/.openclaw.json.candidate" ||
+                ! mv "$STATE_DIR/.openclaw.json.candidate" "$CONFIG_FILE"; then
+                rm -f "$STATE_DIR/.openclaw.json.candidate" 2>/dev/null || true
+                printf 'Failed to install candidate openclaw.json.\n' >>"$validate_log"
+                continue
+              fi
+              if run_openclaw "$OPENCLAW_BIN" config validate >>"$validate_log" 2>&1; then
+                validated="$candidate_api"
+                break
+              fi
+            done
+
+            if [ -z "$validated" ]; then
+              if ! cp -a "$api_config_backup" "$CONFIG_FILE" ||
+                ! chown root:root "$CONFIG_FILE" ||
+                ! chmod 600 "$CONFIG_FILE" ||
+                ! cp -a "$api_env_backup" "$ENV_FILE" ||
+                ! chown root:root "$ENV_FILE" ||
+                ! chmod 600 "$ENV_FILE"; then
+                printf '\n[panel] warning: automatic rollback encountered an error\n' >>"$validate_log"
+              fi
+              {
+                echo "API configuration validation failed for all protocol candidates."
+                echo "The previous configuration and .env were restored."
+                echo
+                cat "$validate_log" 2>/dev/null || true
+              } >"$panel_tmp/api-rollback.txt" 2>&1
+              panel_output "$panel_tmp/api-rollback.txt"
+              return 0
+            fi
+
+            refresh_info >/dev/null 2>&1 || true
+            result_file="$panel_tmp/api-result.txt"
+            {
+              echo "API configuration saved and validated."
+              echo
+              echo "Provider ID : $provider_id"
+              echo "Base URL    : $base_url"
+              echo "Chat URL    : $chat_url"
+              echo "Model ID    : $model_id"
+              echo "Primary     : $primary_model"
+              echo "Reasoning   : $model_reasoning"
+              echo "API protocol: $validated"
+              echo "API key env : $api_key_env (stored in $ENV_FILE, mode 0600)"
+              echo "Config file : $CONFIG_FILE"
+              echo "Backups     :"
+              echo "  $api_config_backup"
+              echo "  $api_env_backup"
+              if systemctl is-active --quiet "$UNIT"; then
+                echo
+                echo "The Gateway is running; restart it to apply the new configuration."
+              else
+                echo
+                echo "The Gateway is not running; the configuration applies on next start."
+              fi
+            } >"$result_file" 2>&1
+            panel_output "$result_file"
+
+            if systemctl is-active --quiet "$UNIT"; then
+              if panel_confirm "API Setup" \
+                "Restart openclaw-gateway.service now to apply the new model configuration?" yes; then
+                panel_do_restart
+              fi
+            fi
+            return 0
+          }
+
           panel_configure() {
             local rc=0
             clear 2>/dev/null || true
@@ -1263,7 +1719,7 @@ jobs:
                     printf '\n[panel] openclaw doctor --json exited with status %s\n' "$rc" >>"$file"
                   fi
                   if [ -s "$file" ]; then
-                    panel_pager "$file"
+                    panel_output "$file"
                   else
                     panel_msg "Doctor" "Doctor produced no output (exit $rc)."
                   fi
@@ -1303,10 +1759,10 @@ jobs:
                 echo "Backups in $BACKUP_DIR:"
                 ls -lh "$BACKUP_DIR" 2>/dev/null || true
               } >"$log.full" 2>&1
-              panel_pager "$log.full"
+              panel_output "$log.full"
             else
               printf '\n[panel] backup create exited with status %s\n' "$rc" >>"$log"
-              panel_pager "$log"
+              panel_output "$log"
             fi
           }
 
@@ -1340,7 +1796,7 @@ jobs:
             else
               rc=$?
               printf '\n[panel] update exited with status %s\n' "$rc" >>"$log"
-              panel_pager "$log"
+              panel_output "$log"
             fi
           }
 
@@ -1360,6 +1816,7 @@ jobs:
                 Logs "Follow Gateway logs (Ctrl-C returns to this panel)" \
                 Devices "List, review, approve, reject, remove or rename devices" \
                 Configure "Configure models, API keys and browser settings" \
+                API "Advanced one-click API setup (test, backup and rollback)" \
                 Onboard "Run interactive onboarding" \
                 Doctor "Run health diagnostics (JSON report or interactive)" \
                 Backup "Create a verified state backup in $BACKUP_DIR" \
@@ -1377,6 +1834,7 @@ jobs:
                 Logs) panel_logs ;;
                 Devices) panel_devices_menu ;;
                 Configure) panel_configure ;;
+                API) panel_api_setup ;;
                 Onboard) panel_onboard ;;
                 Doctor) panel_doctor_menu ;;
                 Backup) panel_backup ;;
@@ -1402,8 +1860,8 @@ jobs:
             panel_tmp="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-panel.XXXXXX")"
             chmod 700 "$panel_tmp"
             trap 'panel_cleanup' EXIT
-            # Keep Ctrl-C from terminating the panel itself while a pager, log follow
-            # or interactive OpenClaw wizard owns the foreground terminal.
+            # Keep Ctrl-C from terminating the panel itself while output display, log
+            # follow or an interactive OpenClaw wizard owns the foreground terminal.
             trap 'true' INT
             trap 'exit 129' HUP
             trap 'exit 143' TERM
@@ -1419,7 +1877,7 @@ jobs:
 
           Usage: openclaw-manager <command> [args]
 
-            panel                  interactive management panel (shortcut: clawm)
+            panel                  interactive management panel (installed shortcut: clawm)
             firstboot              initialize token/config marker (systemd oneshot)
             info                   show URL, token and common commands
             status                 versions, service, probes, config and logs
@@ -1437,7 +1895,8 @@ jobs:
             template-reset         build only: remove instance state before packing
             smoke-test             build only: isolated Gateway + Chromium probe test
 
-          Shortcuts in /usr/local/bin: clawm (opens the panel) and openclaw-<command>.
+          Installed user shortcut: /usr/local/bin/clawm (opens the interactive panel).
+          Internal commands are for the systemd units, build steps and root diagnostics only.
           USAGE
           }
 
@@ -1866,16 +2325,10 @@ jobs:
             /etc/systemd/system/openclaw-firstboot.service
 
           # -----------------------------------------------------------------------------
-          # Manager script and operator shortcuts.
+          # Manager script and the single operator shortcut.
           # -----------------------------------------------------------------------------
           install -o root -g root -m 0755 /root/openclaw-manager /usr/local/sbin/openclaw-manager
-          ln -sfn /usr/local/sbin/openclaw-manager /usr/local/sbin/openclaw-lxc-manager
           ln -sfn /usr/local/sbin/openclaw-manager /usr/local/bin/clawm
-
-          for name in info status token start stop restart logs dashboard devices \
-            configure onboard doctor backup update version; do
-            ln -sfn /usr/local/sbin/openclaw-manager "/usr/local/bin/openclaw-$name"
-          done
 
           # -----------------------------------------------------------------------------
           # Container identity, manual-only IPv4 networking, IPv6 disable and banner.
@@ -1928,11 +2381,8 @@ jobs:
 
           cat >/etc/motd <<'MOTD'
           OpenClaw Debian 13 LXC
-            clawm               interactive management panel
-            openclaw-info       access URL and Gateway token
-            openclaw-status     service, probes and recent logs
-            openclaw-configure  configure models and API keys
-            openclaw-update     update OpenClaw (backup + rollback)
+            clawm  open the interactive management panel
+                   (status, API setup, devices, backup and update)
           MOTD
           chmod 644 /etc/motd
 
@@ -2174,6 +2624,16 @@ jobs:
             exit 1
           fi
           sudo test -L "$VERIFY_DIR/usr/local/bin/clawm"
+          if [ -n "$(sudo find "$VERIFY_DIR/usr/local/bin" -mindepth 1 -maxdepth 1 \
+            -name 'openclaw-*' -print -quit 2>/dev/null)" ]; then
+            echo "error: obsolete openclaw-* shortcuts must not be shipped in /usr/local/bin" >&2
+            exit 1
+          fi
+          if sudo test -e "$VERIFY_DIR/usr/local/sbin/openclaw-lxc-manager" || \
+            sudo test -L "$VERIFY_DIR/usr/local/sbin/openclaw-lxc-manager"; then
+            echo "error: obsolete /usr/local/sbin/openclaw-lxc-manager must not be shipped" >&2
+            exit 1
+          fi
           sudo test -x "$VERIFY_DIR/usr/bin/openclaw"
           sudo test -x "$VERIFY_DIR/usr/bin/chromium"
           sudo test -x "$VERIFY_DIR/usr/bin/whiptail"
@@ -2305,9 +2765,11 @@ jobs:
           \`noSandbox: true\` (required because the Gateway runs as root). No model API
           key, Gateway token, device identity or SQLite state is baked into the image.
           The Gateway token is generated on first boot in \`/root/.openclaw/.env\`.
-          Run \`clawm\` inside the container to open the whiptail-based interactive
-          management panel (status, access info, dashboard pairing, service control,
-          logs, devices, configure/onboard, doctor, backup and update).
+          Run \`clawm\` inside the container to open the English-only whiptail
+          interactive management panel (status, access info, dashboard pairing,
+          service control, logs, devices, configure, advanced API setup, onboard,
+          doctor, backup and update). \`clawm\` is the only user shortcut installed by
+          this template.
 
           ## Import
 
@@ -2320,7 +2782,7 @@ jobs:
             --nameserver 1.1.1.1 \\
             --unprivileged 1 --features nesting=1 --onboot 1
           pct start 100
-          pct exec 100 -- openclaw-info
+          pct exec 100 -- cat /root/openclaw-info.txt
           \`\`\`
 
           Replace \`10.0.0.50/24\`, \`10.0.0.1\` and \`1.1.1.1\` with your LAN's static
@@ -2358,7 +2820,7 @@ jobs:
 
           All three \`disable_ipv6\` values must print \`1\`, every \`accept_ra\`,
           \`autoconf\` and \`router_solicitations\` value must print \`0\`, and \`ip -6\`
-          should show no addresses. \`openclaw-status\` also prints the live network
+          should show no addresses. \`clawm\` -> Status also prints the live network
           policy values.
 
           ## Included software
@@ -2392,17 +2854,19 @@ jobs:
 
           ## First login
 
-          \`openclaw-info\` (or \`clawm\` -> Info) prints the Control UI URL and the
-          Gateway token. Open \`http://<container-ip>:18789\` and enter the token. If
-          the browser asks for device pairing, approve it on the container:
+          \`clawm\` -> Info (or \`pct exec 100 -- cat /root/openclaw-info.txt\`) prints
+          the Control UI URL and the Gateway token. Open
+          \`http://<container-ip>:18789\` and enter the token. If the browser asks for
+          device pairing, approve it on the container:
 
           \`\`\`bash
-          pct exec 100 -- openclaw-devices list
-          pct exec 100 -- openclaw-devices approve <REQUEST_ID>
+          pct exec 100 -- openclaw devices list
+          pct exec 100 -- openclaw devices approve <REQUEST_ID>
           \`\`\`
 
-          On the Gateway host, \`openclaw-dashboard\` (or \`clawm\` -> Dashboard) prints a
-          one-time owner pairing URL (valid for 10 minutes).
+          You can also use \`clawm\` -> Devices to list, preview, approve, reject,
+          remove or rename devices. On the Gateway host, \`clawm\` -> Dashboard prints
+          a one-time owner pairing URL (valid for 10 minutes).
 
           ## Management panel
 
@@ -2414,39 +2878,56 @@ jobs:
           clawm
           \`\`\`
 
-          \`clawm\` opens the \`whiptail\`-based OpenClaw management panel and requires
-          root plus an interactive TTY (\`pct enter\` or SSH). Without a TTY it exits
-          with an error explaining how to get an interactive shell. The main menu
+          \`clawm\` is the only user shortcut installed by this template and opens the
+          English-only \`whiptail\`-based OpenClaw management panel. It requires root
+          plus an interactive TTY (\`pct enter\` or SSH). Without a TTY it exits with
+          an error explaining how to get an interactive shell. The main menu
           provides:
 
           - Status: versions, network policy, Gateway service, probes, config and logs
-          - Info: Control UI URL, Gateway token and first-login commands
+          - Info: Control UI URL, Gateway token and first-login help
           - Dashboard: one-time owner pairing URL (valid for 10 minutes)
           - Start / Stop / Restart: Gateway control with \`/readyz\` readiness wait
           - Logs: follow \`openclaw-gateway.service\` logs (Ctrl-C returns to the panel)
           - Devices: list/preview/approve/reject requests; remove or rename devices
           - Configure / Onboard: interactive wizards, then offer a Gateway restart
+          - API: advanced one-click provider setup: custom Provider ID, Base URL,
+            model ID, reasoning flag, hidden API key entry (leave blank to keep the
+            saved key), connectivity test with option to continue on failure,
+            backup to \`/var/backups/openclaw\`, config validation with rollback and
+            an optional Gateway restart
           - Doctor: read-only JSON report or interactive doctor
           - Backup: create and verify a state backup in \`/var/backups/openclaw\`
           - Update: latest or exact version, with verified backup and rollback
           - Exit: leave the panel
 
-          Use arrow keys and Enter; Esc/Cancel returns to the parent menu (or exits
-          from the main menu). Long command output is shown with \`less\`: press \`q\`
-          to return. Ctrl-C interrupts an interactive wizard or log follow and
-          returns to the panel. The same actions remain available non-interactively
-          through \`openclaw-manager <command>\` and the \`openclaw-*\` shortcuts.
+          The panel UI and all output are in English. Use arrow keys and Enter;
+          Esc/Cancel returns to the parent menu (or exits from the main menu).
+          Command output is printed directly to the terminal like \`cat\`; press Enter
+          to return to the panel. No pager or editor is opened. Ctrl-C interrupts an
+          interactive wizard or log follow and returns to the panel. All routine
+          management is available through \`clawm\`; internal manager commands are
+          reserved for systemd and build steps.
 
           ## Configure a model
 
           \`\`\`bash
           pct enter 100
-          openclaw-configure
-          openclaw-restart
+          clawm
           \`\`\`
 
-          \`openclaw-configure\` runs \`openclaw configure\` as root with state and config
-          in \`/root/.openclaw\`.
+          Use \`clawm\` -> API for the advanced one-click provider setup. The API key
+          is stored only in \`/root/.openclaw/.env\` (mode 0600), while
+          \`/root/.openclaw/openclaw.json\` keeps only a \`\${VAR}\` environment
+          reference. The panel tests the endpoint, backs up the previous config and
+          \`.env\` to \`/var/backups/openclaw\`, validates the configuration with
+          \`openclaw config validate\` (trying \`openai-completions\` then
+          \`openai-responses\`), and restores the backups if validation fails. Use
+          \`clawm\` -> Configure to run the interactive \`openclaw configure\` wizard,
+          then \`clawm\` -> Restart to apply changes.
+
+          You can also run \`openclaw configure\` directly in the container as root with
+          state and config in \`/root/.openclaw\`.
 
           ## Browser automation
 
@@ -2465,20 +2946,21 @@ jobs:
           ## Operations
 
           \`\`\`bash
-          clawm                        # interactive management panel
-          openclaw-status              # versions, network policy, service, probes and logs
-          openclaw-logs                # journalctl -u openclaw-gateway.service -f
-          openclaw-restart             # restart and wait for /readyz
-          openclaw-backup              # verified state backup
-          openclaw-update              # update to latest, with rollback
-          openclaw-update 2026.12.16   # update to an exact version
+          clawm                                      # English interactive management panel
           apt-get update && apt-get install --only-upgrade nodejs   # Node 24.x updates
           \`\`\`
 
+          \`clawm\` is the only installed shortcut. It provides status, access info,
+          dashboard pairing, Gateway start/stop/restart, logs, device management,
+          model configuration, advanced API setup, onboarding, doctor, verified
+          backup and update with rollback. Upstream CLI commands remain available
+          directly inside the container (for example \`openclaw --help\`,
+          \`openclaw doctor\` or \`openclaw browser --browser-profile openclaw start\`).
+
           This template does not ship separate policy/approvals switching shortcuts.
           Change permission modes with
-          \`openclaw config set tools.exec.mode <mode>\` followed by \`openclaw-restart\`,
-          or use the Control UI session permission picker.
+          \`openclaw config set tools.exec.mode <mode>\` followed by \`clawm\` ->
+          Restart, or use the Control UI session permission picker.
 
           The unit follows the documented Linux service policy: \`Restart=always\`,
           \`RestartPreventExitStatus=78\`, \`TimeoutStopSec=330\`, \`KillMode=mixed\`,
@@ -2506,7 +2988,7 @@ jobs:
             (18800-18899) to untrusted networks.
           - The shipped config uses \`tools.exec.mode: "auto"\` (the documented recommended
             default). Change it with \`openclaw config set tools.exec.mode <mode>\`
-            followed by \`openclaw-restart\`, or use the Control UI permission picker.
+            followed by \`clawm\` -> Restart, or use the Control UI permission picker.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
