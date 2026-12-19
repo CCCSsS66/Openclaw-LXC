@@ -79,8 +79,8 @@ name: Build OpenClaw LXC Debian 13 Template
 #     SSH/network diagnostics, archive tools, editors/shells, monitoring,
 #     compilers/build tools, Python, SQLite, document/PDF tools, search tools,
 #     whiptail and CJK/emoji fonts.
-#   * Typing 'clawm' opens the English-only whiptail-based interactive
-#     management panel (openclaw-manager panel). It provides status, access
+#   * Typing 'clawm' opens the Chinese (Simplified Chinese) whiptail-based
+#     interactive management panel (openclaw-manager panel). It provides status, access
 #     URL/token, one-time dashboard pairing, Gateway start/stop/restart, live
 #     logs, device pairing management (list/approve/reject/remove/rename),
 #     configure, advanced one-click API setup (connectivity test, backup,
@@ -331,11 +331,11 @@ jobs:
           die()  { printf '[openclaw][error] %s\n' "$*" >&2; exit 1; }
 
           require_root() {
-            [ "$(id -u)" -eq 0 ] || die "run this command as root"
+            [ "$(id -u)" -eq 0 ] || die "请以 root 身份运行此命令"
           }
 
           require_openclaw() {
-            [ -x "$OPENCLAW_BIN" ] || die "openclaw is not installed at $OPENCLAW_BIN"
+            [ -x "$OPENCLAW_BIN" ] || die "未在 $OPENCLAW_BIN 找到 openclaw"
           }
 
           read_token() {
@@ -393,7 +393,7 @@ jobs:
           ensure_state() {
             install -d -o root -g root -m 0700 \
               "$STATE_DIR" "$STATE_DIR/workspace" "$BACKUP_DIR"
-            [ -f "$CONFIG_FILE" ] || die "missing config: $CONFIG_FILE"
+            [ -f "$CONFIG_FILE" ] || die "缺少配置文件：$CONFIG_FILE"
             chown root:root "$CONFIG_FILE"
             chmod 600 "$CONFIG_FILE"
           }
@@ -420,33 +420,33 @@ jobs:
               echo " OpenClaw Debian 13 LXC"
               echo "============================================================"
               echo "OpenClaw : $version"
-              echo "Node.js  : $(node --version 2>/dev/null || echo unknown)"
+              echo "Node.js  : $(node --version 2>/dev/null || echo 未知)"
               echo
-              echo "Control UI:"
+              echo "Control UI："
               if [ -n "$ipv4" ]; then
                 echo "  http://$ipv4:$PORT"
               else
-                echo "  no global IPv4 detected (configure a static IPv4 address in Proxmox VE)"
+                echo "  未检测到全局 IPv4 地址（请在 Proxmox VE 中配置静态 IPv4 地址）"
               fi
               echo
-              echo "Gateway token:"
-              echo "  ${token:-not generated yet (generated automatically on first boot)}"
+              echo "Gateway token："
+              echo "  ${token:-尚未生成（首次启动时自动生成）}"
               echo
-              echo "First browser login:"
-              echo "  1. Open the Control UI and enter the token above."
-              echo "  2. If the browser asks for pairing, run in the container:"
+              echo "首次浏览器登录："
+              echo "  1. 打开 Control UI 并输入上方 token。"
+              echo "  2. 如果浏览器提示需要配对，请在容器内运行："
               echo "       openclaw devices list"
               echo "       openclaw devices approve <REQUEST_ID>"
-              echo "     or open clawm -> Devices."
-              echo "  3. Open clawm -> Dashboard for a one-time owner pairing URL"
-              echo "     (valid for 10 minutes)."
+              echo "     或打开 clawm -> 设备。"
+              echo "  3. 打开 clawm -> 控制台 获取一次性所有者配对 URL"
+              echo "     （10 分钟内有效）。"
               echo
-              echo "Common commands:"
-              echo "  clawm                open the interactive management panel"
-              echo "  openclaw --help      upstream OpenClaw CLI"
+              echo "常用命令："
+              echo "  clawm                打开交互式管理面板"
+              echo "  openclaw --help      上游 OpenClaw CLI"
               echo
-              echo "State directory: $STATE_DIR"
-              echo "Workspace:       $STATE_DIR/workspace"
+              echo "状态目录：$STATE_DIR"
+              echo "工作区：  $STATE_DIR/workspace"
               echo "============================================================"
             } >"$INFO_FILE"
 
@@ -456,7 +456,7 @@ jobs:
 
           firstboot() {
             local token
-            log "first boot initialization"
+            log "首次启动初始化"
             ensure_state
 
             token="$(read_token)"
@@ -465,7 +465,7 @@ jobs:
               printf 'OPENCLAW_GATEWAY_TOKEN=%s\n' "$token" >"$ENV_FILE"
               chown root:root "$ENV_FILE"
               chmod 600 "$ENV_FILE"
-              log "generated a 256-bit Gateway token in $ENV_FILE"
+              log "已在 $ENV_FILE 生成 256 位 Gateway token"
             fi
 
             chown -R root:root "$STATE_DIR"
@@ -473,14 +473,14 @@ jobs:
             chmod 600 "$CONFIG_FILE" "$ENV_FILE"
 
             run_openclaw "$OPENCLAW_BIN" config validate ||
-              die "config validation failed; fix $CONFIG_FILE before starting the Gateway"
+              die "配置校验失败；请先修复 $CONFIG_FILE 再启动 Gateway"
 
             touch "$MARKER_FILE"
             chown root:root "$MARKER_FILE"
             chmod 600 "$MARKER_FILE"
 
             refresh_info
-            log "first boot initialization complete"
+            log "首次启动初始化完成"
           }
 
           show_info() {
@@ -490,16 +490,16 @@ jobs:
 
           show_status() {
             echo "============================================================"
-            echo " Versions"
+            echo " 版本信息"
             echo "============================================================"
             [ -r "$BUILD_INFO_FILE" ] && jq . "$BUILD_INFO_FILE" || true
             echo "openclaw: $(installed_version)"
-            echo "node:     $(node --version 2>/dev/null || echo unknown)"
-            echo "npm:      $(npm --version 2>/dev/null || echo unknown)"
+            echo "node:     $(node --version 2>/dev/null || echo 未知)"
+            echo "npm:      $(npm --version 2>/dev/null || echo 未知)"
 
             echo
             echo "============================================================"
-            echo " Network policy (static IPv4; IPv6/DHCP/SLAAC disabled)"
+            echo " 网络策略（静态 IPv4；已禁用 IPv6/DHCP/SLAAC）"
             echo "============================================================"
             for addr in all default lo; do
               printf 'net.ipv6.conf.%s.disable_ipv6 = %s (accept_ra=%s, autoconf=%s, router_solicitations=%s)\n' \
@@ -514,7 +514,7 @@ jobs:
 
             echo
             echo "============================================================"
-            echo " Service"
+            echo " 服务状态"
             echo "============================================================"
             systemctl status "$UNIT" --no-pager || true
             systemctl show "$UNIT" --no-pager \
@@ -523,13 +523,13 @@ jobs:
 
             echo
             echo "============================================================"
-            echo " Listener"
+            echo " 监听端口"
             echo "============================================================"
             ss -lntp "sport = :$PORT" 2>/dev/null || true
 
             echo
             echo "============================================================"
-            echo " Probes (unauthenticated, loopback)"
+            echo " 健康探测（未认证，回环地址）"
             echo "============================================================"
             printf 'healthz  '; curl -sS --max-time 5 "http://127.0.0.1:$PORT/healthz" || true; echo
             printf 'startupz '; curl -sS --max-time 5 "http://127.0.0.1:$PORT/startupz" || true; echo
@@ -537,7 +537,7 @@ jobs:
 
             echo
             echo "============================================================"
-            echo " Config summary"
+            echo " 配置摘要"
             echo "============================================================"
             jq '{
               gateway: {
@@ -556,26 +556,26 @@ jobs:
 
             echo
             echo "============================================================"
-            echo " Recent logs"
+            echo " 最近日志"
             echo "============================================================"
             journalctl -u "$UNIT" -n 40 --no-pager || true
           }
 
           restart_gateway() {
             if ! systemctl daemon-reload; then
-              warn "systemctl daemon-reload failed"
+              warn "systemctl daemon-reload 失败"
               return 1
             fi
             systemctl reset-failed "$UNIT" 2>/dev/null || true
             if ! systemctl restart "$UNIT"; then
-              warn "could not restart $UNIT"
+              warn "无法重启 $UNIT"
               journalctl -u "$UNIT" -n 60 --no-pager || true
               return 1
             fi
             if wait_ready 180; then
-              log "Gateway is ready"
+              log "Gateway 已就绪"
             else
-              warn "Gateway did not become ready in 180s"
+              warn "Gateway 在 180 秒内未就绪"
               journalctl -u "$UNIT" -n 60 --no-pager || true
               return 1
             fi
@@ -607,63 +607,63 @@ jobs:
             current="$(installed_version)"
             if [ "$target" = "latest" ]; then
               target="$(npm view openclaw version)" ||
-                die "could not resolve the latest OpenClaw version"
+                die "无法解析最新 OpenClaw 版本"
             fi
-            [ -n "$target" ] || die "could not resolve the target OpenClaw version"
+            [ -n "$target" ] || die "无法解析目标 OpenClaw 版本"
             if [[ ! "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-              die "invalid OpenClaw version: $target"
+              die "无效的 OpenClaw 版本：$target"
             fi
             if [ "$target" = "$current" ]; then
-              log "OpenClaw $current is already installed"
+              log "OpenClaw $current 已安装"
               return 0
             fi
 
-            log "updating OpenClaw $current -> $target"
+            log "正在更新 OpenClaw $current -> $target"
             install -d -o root -g root -m 0700 "$BACKUP_DIR" ||
-              die "could not create backup directory $BACKUP_DIR; update aborted"
+              die "无法创建备份目录 $BACKUP_DIR；已中止更新"
 
-            log "creating a verified state backup in $BACKUP_DIR"
+            log "正在 $BACKUP_DIR 创建并校验状态备份"
             run_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify ||
-              die "backup failed; update aborted"
+              die "备份失败；已中止更新"
 
             before="$current"
-            log "stopping $UNIT for the update"
+            log "正在停止 $UNIT 以进行更新"
             systemctl stop "$UNIT" ||
-              die "could not stop $UNIT; update aborted"
+              die "无法停止 $UNIT；已中止更新"
 
             if ! npm_install_openclaw "$target"; then
-              warn "npm install failed; restarting the previous version"
+              warn "npm 安装失败；正在重启旧版本"
               systemctl start "$UNIT" || true
-              die "OpenClaw update failed during npm install"
+              die "OpenClaw 更新在 npm 安装阶段失败"
             fi
 
             if ! run_openclaw "$OPENCLAW_BIN" doctor --fix --non-interactive; then
-              warn "doctor --fix reported issues; open clawm -> Doctor -> Report for details"
+              warn "doctor --fix 报告了问题；请打开 clawm -> 健康诊断 -> 诊断报告 查看详情"
             fi
 
-            systemctl daemon-reload || warn "systemctl daemon-reload failed"
+            systemctl daemon-reload || warn "systemctl daemon-reload 失败"
             if ! systemctl start "$UNIT" || ! wait_ready 180; then
-              warn "the new version did not start or become ready; attempting to restore $before"
+              warn "新版本未能启动或就绪；正在尝试恢复 $before"
               journalctl -u "$UNIT" -n 80 --no-pager || true
               systemctl stop "$UNIT" || true
               if npm_install_openclaw "$before"; then
                 systemctl daemon-reload || true
                 systemctl start "$UNIT" || true
                 if wait_ready 120; then
-                  warn "rolled back to $before; inspect the failed update before retrying"
+                  warn "已回滚到 $before；重试前请检查失败的更新"
                 else
-                  warn "rollback to $before did not become ready"
+                  warn "回滚到 $before 后未能就绪"
                 fi
               else
-                warn "rollback install failed; the Gateway may need manual repair"
+                warn "回滚安装失败；Gateway 可能需要手动修复"
               fi
               return 1
             fi
 
             if ! refresh_info; then
-              warn "OpenClaw updated to $target, but refreshing $INFO_FILE failed"
+              warn "OpenClaw 已更新到 $target，但刷新 $INFO_FILE 失败"
             fi
-            log "OpenClaw updated to $target and the Gateway is ready"
+            log "OpenClaw 已更新到 $target，Gateway 已就绪"
             return 0
           }
 
@@ -676,9 +676,9 @@ jobs:
               out=""
               sleep 2
             done
-            [ -n "$out" ] || die "dashboard handoff failed; is the Gateway running?"
+            [ -n "$out" ] || die "生成控制台配对链接失败；Gateway 是否正在运行？"
             url="$(printf '%s\n' "$out" | jq -r '.browserUrl // .url // empty')"
-            [ -n "$url" ] || die "the Gateway did not return a dashboard URL"
+            [ -n "$url" ] || die "Gateway 未返回控制台 URL"
 
             # The docs note that same-host launches use loopback for lan/wildcard binds.
             # Rewrite the base address and the gatewayUrl fragment value to the current
@@ -693,10 +693,10 @@ jobs:
 
             printf '%s\n' "$url"
             echo
-            echo "Open this one-time owner URL within 10 minutes in the browser you want"
-            echo "to pair. Treat it as a credential: it contains a bootstrap token."
-            echo "If the browser is already paired, open clawm -> Devices, or run"
-            echo "'openclaw devices list' and 'openclaw devices approve <REQUEST_ID>'."
+            echo "请在 10 分钟内在要配对的浏览器中打开这个一次性所有者 URL。"
+            echo "请将其视为凭据：其中包含引导 token。"
+            echo "如果浏览器已经配对，请打开 clawm -> 设备，或运行"
+            echo "'openclaw devices list' 和 'openclaw devices approve <REQUEST_ID>'。"
           }
 
           # -----------------------------------------------------------------------------
@@ -708,7 +708,7 @@ jobs:
           # The shipped tree keeps only openclaw.json and an empty workspace.
           template_reset() {
             local tmp
-            [ -s "$CONFIG_FILE" ] || die "missing config: $CONFIG_FILE"
+            [ -s "$CONFIG_FILE" ] || die "缺少配置文件：$CONFIG_FILE"
 
             log "removing instance state from the template"
             tmp="$(mktemp /tmp/openclaw-config.XXXXXX)"
@@ -799,7 +799,7 @@ jobs:
           smoke_test() {
             require_root
             require_openclaw
-            [ -s "$CONFIG_FILE" ] || die "missing config: $CONFIG_FILE"
+            [ -s "$CONFIG_FILE" ] || die "缺少配置文件：$CONFIG_FILE"
 
             if ss -H -lnt "sport = :$PORT" 2>/dev/null | grep -q .; then
               die "port $PORT is already in use"
@@ -963,12 +963,12 @@ jobs:
           panel_output() {
             local file="$1"
             if [ ! -s "$file" ]; then
-              panel_msg "OpenClaw Panel" "The command produced no output."
+              panel_msg "OpenClaw 管理面板" "命令没有产生任何输出。"
               return 0
             fi
             clear 2>/dev/null || true
             cat "$file" 2>/dev/null || true
-            printf '\nPress Enter to return to the panel... '
+            printf '\n按回车返回面板... '
             read -r _ || true
             printf '\n'
           }
@@ -1144,7 +1144,7 @@ jobs:
             local file="$panel_tmp/status.txt" rc=0
             show_status >"$file" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
-              printf '\n[panel] show_status exited with status %s\n' "$rc" >>"$file"
+              printf '\n[panel] show_status 退出状态：%s\n' "$rc" >>"$file"
             fi
             panel_output "$file"
           }
@@ -1153,7 +1153,7 @@ jobs:
             local file="$panel_tmp/info.txt" rc=0
             show_info >"$file" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
-              printf '\n[panel] show_info exited with status %s\n' "$rc" >>"$file"
+              printf '\n[panel] show_info 退出状态：%s\n' "$rc" >>"$file"
             fi
             panel_output "$file"
           }
@@ -1162,13 +1162,13 @@ jobs:
             local file="$panel_tmp/dashboard.txt" rc=0
             ( show_dashboard ) >"$file" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ] && [ ! -s "$file" ]; then
-              printf '[panel] dashboard command exited with status %s\n' "$rc" >"$file"
+              printf '[panel] 控制台命令退出状态：%s\n' "$rc" >"$file"
             fi
             if [ -s "$file" ]; then
               panel_output "$file"
             else
-              panel_msg "Dashboard URL" \
-                "Could not generate a dashboard pairing URL. Make sure the Gateway is running."
+              panel_msg "控制台 URL" \
+                "无法生成控制台配对 URL。请确认 Gateway 正在运行。"
             fi
           }
 
@@ -1176,27 +1176,27 @@ jobs:
             local log="$panel_tmp/start.log" rc=0
             if systemctl is-active --quiet "$UNIT" && wait_ready 2; then
               panel_msg "OpenClaw Gateway" \
-                "The Gateway is already running and /readyz returned HTTP 200."
+                "Gateway 已在运行，/readyz 返回 HTTP 200。"
               return 0
             fi
-            whiptail --title "Starting OpenClaw Gateway" \
+            whiptail --title "正在启动 OpenClaw Gateway" \
               --backtitle "OpenClaw Debian 13 LXC" \
-              --infobox "Starting openclaw-gateway.service and waiting for readiness..." \
+              --infobox "正在启动 openclaw-gateway.service 并等待就绪..." \
               8 70 || true
             if systemctl start "$UNIT" >"$log" 2>&1 && wait_ready 180; then
               panel_msg "OpenClaw Gateway" \
-                "The Gateway started and /readyz returned HTTP 200."
+                "Gateway 已启动，/readyz 返回 HTTP 200。"
             else
               rc=$?
               {
-                printf 'Failed to start openclaw-gateway.service (exit %s).\n\n' "$rc"
-                echo "=== systemctl status ==="
+                printf '启动 openclaw-gateway.service 失败（退出状态 %s）。\n\n' "$rc"
+                echo "=== systemctl 状态 ==="
                 systemctl status "$UNIT" --no-pager 2>&1 || true
                 echo
-                echo "=== Recent logs ==="
+                echo "=== 最近日志 ==="
                 journalctl -u "$UNIT" -n 80 --no-pager 2>&1 || true
                 echo
-                echo "=== Command output ==="
+                echo "=== 命令输出 ==="
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
               panel_output "$log.full"
@@ -1205,25 +1205,25 @@ jobs:
 
           panel_stop() {
             if ! systemctl is-active --quiet "$UNIT"; then
-              panel_msg "OpenClaw Gateway" "The Gateway is already stopped."
+              panel_msg "OpenClaw Gateway" "Gateway 已经停止。"
               return 0
             fi
-            if ! panel_confirm "Stop OpenClaw Gateway" \
-              "Stop openclaw-gateway.service? Active sessions and browser automation will be interrupted." \
+            if ! panel_confirm "停止 OpenClaw Gateway" \
+              "确定停止 openclaw-gateway.service 吗？活动会话和浏览器自动化将被中断。" \
               no; then
               return 0
             fi
             local log="$panel_tmp/stop.log" rc=0
             systemctl stop "$UNIT" >"$log" 2>&1 || rc=$?
             if [ "$rc" -eq 0 ]; then
-              panel_msg "OpenClaw Gateway" "openclaw-gateway.service has been stopped."
+              panel_msg "OpenClaw Gateway" "openclaw-gateway.service 已停止。"
             else
               {
-                printf 'Failed to stop openclaw-gateway.service (exit %s).\n\n' "$rc"
-                echo "=== systemctl status ==="
+                printf '停止 openclaw-gateway.service 失败（退出状态 %s）。\n\n' "$rc"
+                echo "=== systemctl 状态 ==="
                 systemctl status "$UNIT" --no-pager 2>&1 || true
                 echo
-                echo "=== Command output ==="
+                echo "=== 命令输出 ==="
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
               panel_output "$log.full"
@@ -1232,16 +1232,16 @@ jobs:
 
           panel_do_restart() {
             local log="$panel_tmp/restart.log" rc=0
-            whiptail --title "Restarting OpenClaw Gateway" \
+            whiptail --title "正在重启 OpenClaw Gateway" \
               --backtitle "OpenClaw Debian 13 LXC" \
-              --infobox "Restarting openclaw-gateway.service..." 8 70 || true
+              --infobox "正在重启 openclaw-gateway.service..." 8 70 || true
             restart_gateway >"$log" 2>&1 || rc=$?
             if [ "$rc" -eq 0 ]; then
               panel_msg "OpenClaw Gateway" \
-                "openclaw-gateway.service restarted and /readyz returned HTTP 200."
+                "openclaw-gateway.service 已重启，/readyz 返回 HTTP 200。"
             else
               {
-                printf 'Gateway restart failed (exit %s).\n\n' "$rc"
+                printf 'Gateway 重启失败（退出状态 %s）。\n\n' "$rc"
                 cat "$log" 2>/dev/null || true
               } >"$log.full" 2>&1
               panel_output "$log.full"
@@ -1249,8 +1249,8 @@ jobs:
           }
 
           panel_restart() {
-            if ! panel_confirm "Restart OpenClaw Gateway" \
-              "Restart openclaw-gateway.service? Active sessions and browser automation will be interrupted." \
+            if ! panel_confirm "重启 OpenClaw Gateway" \
+              "确定重启 openclaw-gateway.service 吗？活动会话和浏览器自动化将被中断。" \
               no; then
               return 0
             fi
@@ -1259,7 +1259,7 @@ jobs:
 
           panel_logs() {
             clear 2>/dev/null || true
-            printf 'Following openclaw-gateway.service. Press Ctrl-C to return to the panel.\n\n'
+            printf '正在跟踪 openclaw-gateway.service 日志。按 Ctrl-C 返回面板。\n\n'
             journalctl -u "$UNIT" -n 100 -f || true
           }
 
@@ -1269,34 +1269,34 @@ jobs:
             local file="$panel_tmp/devices.txt" rc=0
             run_openclaw "$OPENCLAW_BIN" devices "$@" >"$file" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
-              printf '\n[panel] openclaw devices exited with status %s\n' "$rc" >>"$file"
+              printf '\n[panel] openclaw devices 退出状态：%s\n' "$rc" >>"$file"
             fi
             if [ -s "$file" ]; then
               panel_output "$file"
             else
-              panel_msg "$title" "The command produced no output (exit $rc)."
+              panel_msg "$title" "命令没有产生任何输出（退出状态 $rc）。"
             fi
           }
 
           panel_devices_menu() {
             local choice id name file rc
             while :; do
-              if ! choice="$(panel_menu "Device Management" \
-                "Pending pairing requests and paired devices" \
-                List "List pending pairing requests and paired devices" \
-                Preview "Preview the newest pending request (approve --latest)" \
-                Approve "Approve a pending pairing request by exact requestId" \
-                Reject "Reject a pending pairing request by exact requestId" \
-                Remove "Remove a paired device by exact deviceId" \
-                Rename "Assign an operator label to a paired device" \
-                Back "Return to the main menu")"; then
+              if ! choice="$(panel_menu "设备管理" \
+                "待配对请求与已配对设备" \
+                "列表" "列出待配对请求和已配对设备" \
+                "预览最新请求" "预览最新待配对请求（approve --latest）" \
+                "批准请求" "按精确 requestId 批准待配对请求" \
+                "拒绝请求" "按精确 requestId 拒绝待配对请求" \
+                "移除设备" "按精确 deviceId 移除已配对设备" \
+                "重命名设备" "为已配对设备设置操作员标签" \
+                "返回" "返回主菜单")"; then
                 return 0
               fi
               case "$choice" in
-                List)
-                  panel_devices_run "Devices" list
+                "列表")
+                  panel_devices_run "设备" list
                   ;;
-                Preview)
+                "预览最新请求")
                   file="$panel_tmp/devices-preview.txt"
                   rc=0
                   run_openclaw "$OPENCLAW_BIN" devices approve --latest \
@@ -1304,75 +1304,75 @@ jobs:
                   if [ -s "$file" ]; then
                     panel_output "$file"
                   else
-                    panel_msg "Devices" "No pending pairing request was found (exit $rc)."
+                    panel_msg "设备" "未找到待配对请求（退出状态 $rc）。"
                   fi
                   ;;
-                Approve)
-                  if ! id="$(panel_input "Approve pairing request" \
-                    "Enter the exact requestId to approve:" "")"; then
+                "批准请求")
+                  if ! id="$(panel_input "批准配对请求" \
+                    "请输入要批准的精确 requestId：" "")"; then
                     continue
                   fi
                   id="$(panel_trim "$id")"
                   if [ -z "$id" ]; then
                     continue
                   fi
-                  if panel_confirm "Approve pairing request" \
-                    "Approve device pairing request '$id'?" no; then
-                    panel_devices_run "Approve request" approve "$id"
+                  if panel_confirm "批准配对请求" \
+                    "确定批准设备配对请求 '$id' 吗？" no; then
+                    panel_devices_run "批准请求" approve "$id"
                   fi
                   ;;
-                Reject)
-                  if ! id="$(panel_input "Reject pairing request" \
-                    "Enter the exact requestId to reject:" "")"; then
+                "拒绝请求")
+                  if ! id="$(panel_input "拒绝配对请求" \
+                    "请输入要拒绝的精确 requestId：" "")"; then
                     continue
                   fi
                   id="$(panel_trim "$id")"
                   if [ -z "$id" ]; then
                     continue
                   fi
-                  if panel_confirm "Reject pairing request" \
-                    "Reject device pairing request '$id'?" no; then
-                    panel_devices_run "Reject request" reject "$id"
+                  if panel_confirm "拒绝配对请求" \
+                    "确定拒绝设备配对请求 '$id' 吗？" no; then
+                    panel_devices_run "拒绝请求" reject "$id"
                   fi
                   ;;
-                Remove)
-                  if ! id="$(panel_input "Remove paired device" \
-                    "Enter the exact deviceId to remove:" "")"; then
+                "移除设备")
+                  if ! id="$(panel_input "移除已配对设备" \
+                    "请输入要移除的精确 deviceId：" "")"; then
                     continue
                   fi
                   id="$(panel_trim "$id")"
                   if [ -z "$id" ]; then
                     continue
                   fi
-                  if panel_confirm "Remove paired device" \
-                    "Remove paired device '$id'? Its access is cleared." no; then
-                    panel_devices_run "Remove device" remove "$id"
+                  if panel_confirm "移除已配对设备" \
+                    "确定移除已配对设备 '$id' 吗？其访问权限将被清除。" no; then
+                    panel_devices_run "移除设备" remove "$id"
                   fi
                   ;;
-                Rename)
-                  if ! id="$(panel_input "Rename paired device" \
-                    "Enter the exact deviceId to label:" "")"; then
+                "重命名设备")
+                  if ! id="$(panel_input "重命名已配对设备" \
+                    "请输入要标记的精确 deviceId：" "")"; then
                     continue
                   fi
                   id="$(panel_trim "$id")"
                   if [ -z "$id" ]; then
                     continue
                   fi
-                  if ! name="$(panel_input "Rename paired device" \
-                    "Enter the new operator label (max 64 characters):" "")"; then
+                  if ! name="$(panel_input "重命名已配对设备" \
+                    "请输入新的操作员标签（最多 64 个字符）：" "")"; then
                     continue
                   fi
                   name="$(panel_trim "$name")"
                   if [ -z "$name" ]; then
                     continue
                   fi
-                  if panel_confirm "Rename paired device" \
-                    "Set label '$name' on device '$id'?" no; then
-                    panel_devices_run "Rename device" rename \
+                  if panel_confirm "重命名已配对设备" \
+                    "确定将设备 '$id' 的标签设置为 '$name' 吗？" no; then
+                    panel_devices_run "重命名设备" rename \
                       --device "$id" --name "$name"
                   fi
                   ;;
-                Back)
+                "返回")
                   return 0
                   ;;
               esac
@@ -1390,14 +1390,14 @@ jobs:
             local candidate_api validated="" validate_log tmp_candidate primary_model result_file
 
             if [ ! -f "$CONFIG_FILE" ] || ! jq empty "$CONFIG_FILE" >/dev/null 2>&1; then
-              panel_msg "API Setup" "The OpenClaw config is missing or invalid: $CONFIG_FILE"
+              panel_msg "API 配置" "OpenClaw 配置缺失或无效：$CONFIG_FILE"
               return 0
             fi
 
             ( firstboot ) >"$firstboot_log" 2>&1 || firstboot_rc=$?
             if [ "$firstboot_rc" -ne 0 ]; then
               {
-                printf 'Could not prepare the OpenClaw state (exit %s).\n\n' "$firstboot_rc"
+                printf '无法准备 OpenClaw 状态（退出状态 %s）。\n\n' "$firstboot_rc"
                 cat "$firstboot_log" 2>/dev/null || true
               } >"$panel_tmp/api-firstboot-error.txt" 2>&1
               panel_output "$panel_tmp/api-firstboot-error.txt"
@@ -1412,16 +1412,16 @@ jobs:
             ' "$CONFIG_FILE" 2>/dev/null || printf 'custom')"
             [ -n "$provider_default" ] || provider_default="custom"
 
-            if ! provider_id="$(panel_input "API Setup - Provider ID" \
-              "Provider ID to create or update (letters, digits, underscore, hyphen). Examples: custom, deepseek, grok." \
+            if ! provider_id="$(panel_input "API 配置 - Provider ID" \
+              "要创建或更新的 Provider ID（字母、数字、下划线、连字符）。例如：custom、deepseek、grok。" \
               "$provider_default")"; then
               return 0
             fi
             provider_id="$(panel_trim "$provider_id")"
             [ -n "$provider_id" ] || provider_id="$provider_default"
             if [[ ! "$provider_id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
-              panel_msg "API Setup" \
-                "Invalid Provider ID '$provider_id'. Use only letters, digits, underscores and hyphens."
+              panel_msg "API 配置" \
+                "Provider ID '$provider_id' 无效。只能使用字母、数字、下划线和连字符。"
               return 0
             fi
 
@@ -1450,69 +1450,69 @@ jobs:
               api_key_env="$(panel_provider_env_key "$provider_id" || true)"
             fi
             if [ -z "$api_key_env" ]; then
-              panel_msg "API Setup" "Could not derive an environment variable name for the API key."
+              panel_msg "API 配置" "无法为 API Key 生成环境变量名。"
               return 0
             fi
             existing_key="$(panel_read_env_value "$api_key_env")"
 
-            if ! base_url="$(panel_input "API Setup - Base URL" \
-              "Base URL including /v1 when required (for example https://api.deepseek.com/v1). A trailing /chat/completions is removed automatically." \
+            if ! base_url="$(panel_input "API 配置 - Base URL" \
+              "Base URL（需要时包含 /v1，例如 https://api.deepseek.com/v1）。末尾的 /chat/completions 会自动移除。" \
               "$old_base_url")"; then
               return 0
             fi
             base_url="$(panel_normalize_base_url "$base_url")"
             if [ -z "$base_url" ]; then
-              panel_msg "API Setup" "Base URL cannot be empty."
+              panel_msg "API 配置" "Base URL 不能为空。"
               return 0
             fi
             if ! panel_valid_base_url "$base_url"; then
-              panel_msg "API Setup" \
-                "Invalid Base URL. Enter a plain http:// or https:// URL without credentials, query string or fragment."
+              panel_msg "API 配置" \
+                "Base URL 无效。请输入纯 http:// 或 https:// URL，不要包含凭据、查询字符串或片段。"
               return 0
             fi
 
-            if ! model_id="$(panel_input "API Setup - Model ID" \
-              "Model ID served by this provider (for example gpt-4.1, deepseek-chat or grok-4)." \
+            if ! model_id="$(panel_input "API 配置 - Model ID" \
+              "该 Provider 提供的 Model ID（例如 gpt-4.1、deepseek-chat 或 grok-4）。" \
               "$old_model")"; then
               return 0
             fi
             model_id="$(panel_trim "$model_id")"
             if [ -z "$model_id" ] || [[ ! "$model_id" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
-              panel_msg "API Setup" \
-                "Model ID must be non-empty and use only letters, digits, dot, underscore, colon, slash or hyphen."
+              panel_msg "API 配置" \
+                "Model ID 不能为空，且只能使用字母、数字、点、下划线、冒号、斜杠或连字符。"
               return 0
             fi
 
             reasoning_default="no"
             [ "$old_reasoning" = "true" ] && reasoning_default="yes"
-            if panel_confirm "API Setup - Reasoning" \
-              "Does model '$model_id' support reasoning/thinking metadata?" "$reasoning_default"; then
+            if panel_confirm "API 配置 - 推理能力" \
+              "模型 '$model_id' 是否支持推理/思考（reasoning/thinking）元数据？" "$reasoning_default"; then
               model_reasoning="true"
             else
               model_reasoning="false"
             fi
 
             if [ -n "$existing_key" ]; then
-              if ! api_key="$(panel_prompt_password "API Setup - API Key" \
-                "Saved key for $provider_id: $(panel_mask_secret "$existing_key"). Enter a new key, or leave blank to keep the saved key.")"; then
+              if ! api_key="$(panel_prompt_password "API 配置 - API Key" \
+                "已保存 $provider_id 的密钥：$(panel_mask_secret "$existing_key")。请输入新密钥，或留空以保留已保存的密钥。")"; then
                 return 0
               fi
               api_key="$(panel_trim "$api_key")"
               [ -n "$api_key" ] || api_key="$existing_key"
             else
-              if ! api_key="$(panel_prompt_password "API Setup - API Key" \
-                "Enter the API key for $provider_id. It is stored only in $ENV_FILE with mode 0600.")"; then
+              if ! api_key="$(panel_prompt_password "API 配置 - API Key" \
+                "请输入 $provider_id 的 API Key。它只会以 0600 权限保存在 $ENV_FILE 中。")"; then
                 return 0
               fi
               api_key="$(panel_trim "$api_key")"
             fi
             if [ -z "$api_key" ]; then
-              panel_msg "API Setup" "API Key cannot be empty."
+              panel_msg "API 配置" "API Key 不能为空。"
               return 0
             fi
             if [[ "$api_key" =~ [[:cntrl:]] ]] || [[ "$api_key" == *"'"* ]]; then
-              panel_msg "API Setup" \
-                "The API key contains unsupported control characters or a single quote."
+              panel_msg "API 配置" \
+                "API Key 包含不支持的控制字符或单引号。"
               return 0
             fi
             printf -v api_key_ref '${%s}' "$api_key_env"
@@ -1524,13 +1524,13 @@ jobs:
             if ! jq -nc --arg model "$model_id" \
               '{model: $model, messages: [{role: "user", content: "Please reply with OK only."}], max_tokens: 32, stream: false}' \
               >"$test_body"; then
-              panel_msg "API Setup" "Could not build the API test request."
+              panel_msg "API 配置" "无法构建 API 测试请求。"
               return 0
             fi
             : >"$response"
             : >"$error"
-            whiptail --title "API Setup" --backtitle "OpenClaw Debian 13 LXC" \
-              --infobox "Testing $chat_url with model $model_id..." 8 70 || true
+            whiptail --title "API 配置" --backtitle "OpenClaw Debian 13 LXC" \
+              --infobox "正在测试 $chat_url（模型 $model_id）..." 8 70 || true
             http_code="$({
               curl -sS --connect-timeout 10 --max-time 60 \
                 -o "$response" -w '%{http_code}' \
@@ -1541,30 +1541,30 @@ jobs:
             } 2>"$error" || true)"
             if [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; then
               {
-                printf 'API connectivity test failed (HTTP %s).\n\n' "${http_code:-no response}"
+                printf 'API 连通性测试失败（HTTP %s）。\n\n' "${http_code:-无响应}"
                 if [ -s "$error" ]; then
-                  echo "=== curl error ==="
+                  echo "=== curl 错误 ==="
                   head -n 100 "$error" || true
                   echo
                 fi
                 if [ -s "$response" ]; then
-                  echo "=== Response body ==="
+                  echo "=== 响应内容 ==="
                   head -n 200 "$response" || true
                   echo
                 fi
-                echo "You can save the configuration anyway if the endpoint uses different"
-                echo "authentication, supports only the Responses protocol, or is currently unreachable."
+                echo "如果端点使用不同的认证方式、仅支持 Responses 协议，或当前不可达，"
+                echo "你仍然可以继续保存配置。"
               } >"$panel_tmp/api-test-failure.txt" 2>&1
               panel_output "$panel_tmp/api-test-failure.txt"
-              if ! panel_confirm "API test failed" \
-                "The API connectivity test did not succeed. Save the configuration anyway?" no; then
+              if ! panel_confirm "API 测试失败" \
+                "API 连通性测试未成功。是否仍要保存配置？" no; then
                 return 0
               fi
             fi
 
             if ! install -d -o root -g root -m 0700 "$BACKUP_DIR"; then
-              panel_msg "API Setup" \
-                "Could not create backup directory $BACKUP_DIR. No changes were made."
+              panel_msg "API 配置" \
+                "无法创建备份目录 $BACKUP_DIR。未做任何更改。"
               return 0
             fi
             suffix="$(date -u +%Y%m%d-%H%M%S 2>/dev/null || true)-$$"
@@ -1575,14 +1575,14 @@ jobs:
               ! cp -a "$ENV_FILE" "$api_env_backup" ||
               ! chmod 600 "$api_env_backup"; then
               rm -f "$api_config_backup" "$api_env_backup" 2>/dev/null || true
-              panel_msg "API Setup" \
-                "Could not back up the current configuration. No changes were made."
+              panel_msg "API 配置" \
+                "无法备份当前配置。未做任何更改。"
               return 0
             fi
 
             if ! panel_write_env_value "$api_key_env" "$api_key"; then
-              panel_msg "API Setup" \
-                "Could not update $ENV_FILE. The configuration was not changed."
+              panel_msg "API 配置" \
+                "无法更新 $ENV_FILE。配置未更改。"
               return 0
             fi
 
@@ -1591,12 +1591,12 @@ jobs:
             tmp_candidate="$panel_tmp/api-candidate.json"
             : >"$validate_log"
             for candidate_api in openai-completions openai-responses; do
-              printf '\n=== Trying API protocol: %s ===\n' "$candidate_api" >>"$validate_log"
+              printf '\n=== 正在尝试 API 协议：%s ===\n' "$candidate_api" >>"$validate_log"
               if ! panel_render_provider_config \
                 "$candidate_api" "$provider_id" "$base_url" "$api_key_ref" \
                 "$model_id" "$model_reasoning" "$primary_model" \
                 "$api_config_backup" "$tmp_candidate"; then
-                printf 'Failed to render candidate openclaw.json.\n' >>"$validate_log"
+                printf '渲染候选 openclaw.json 失败。\n' >>"$validate_log"
                 continue
               fi
               if ! cp "$tmp_candidate" "$STATE_DIR/.openclaw.json.candidate" ||
@@ -1604,7 +1604,7 @@ jobs:
                 ! chmod 600 "$STATE_DIR/.openclaw.json.candidate" ||
                 ! mv "$STATE_DIR/.openclaw.json.candidate" "$CONFIG_FILE"; then
                 rm -f "$STATE_DIR/.openclaw.json.candidate" 2>/dev/null || true
-                printf 'Failed to install candidate openclaw.json.\n' >>"$validate_log"
+                printf '安装候选 openclaw.json 失败。\n' >>"$validate_log"
                 continue
               fi
               if run_openclaw "$OPENCLAW_BIN" config validate >>"$validate_log" 2>&1; then
@@ -1620,11 +1620,11 @@ jobs:
                 ! cp -a "$api_env_backup" "$ENV_FILE" ||
                 ! chown root:root "$ENV_FILE" ||
                 ! chmod 600 "$ENV_FILE"; then
-                printf '\n[panel] warning: automatic rollback encountered an error\n' >>"$validate_log"
+                printf '\n[panel] 警告：自动回滚时发生错误\n' >>"$validate_log"
               fi
               {
-                echo "API configuration validation failed for all protocol candidates."
-                echo "The previous configuration and .env were restored."
+                echo "所有候选协议的 API 配置校验均失败。"
+                echo "已恢复之前的配置和 .env。"
                 echo
                 cat "$validate_log" 2>/dev/null || true
               } >"$panel_tmp/api-rollback.txt" 2>&1
@@ -1635,7 +1635,7 @@ jobs:
             refresh_info >/dev/null 2>&1 || true
             result_file="$panel_tmp/api-result.txt"
             {
-              echo "API configuration saved and validated."
+              echo "API 配置已保存并通过校验。"
               echo
               echo "Provider ID : $provider_id"
               echo "Base URL    : $base_url"
@@ -1644,24 +1644,24 @@ jobs:
               echo "Primary     : $primary_model"
               echo "Reasoning   : $model_reasoning"
               echo "API protocol: $validated"
-              echo "API key env : $api_key_env (stored in $ENV_FILE, mode 0600)"
-              echo "Config file : $CONFIG_FILE"
-              echo "Backups     :"
+              echo "API key env : $api_key_env（保存在 $ENV_FILE 中，权限 0600）"
+              echo "配置文件    : $CONFIG_FILE"
+              echo "备份文件    :"
               echo "  $api_config_backup"
               echo "  $api_env_backup"
               if systemctl is-active --quiet "$UNIT"; then
                 echo
-                echo "The Gateway is running; restart it to apply the new configuration."
+                echo "Gateway 正在运行；请重启以应用新配置。"
               else
                 echo
-                echo "The Gateway is not running; the configuration applies on next start."
+                echo "Gateway 未运行；配置将在下次启动时生效。"
               fi
             } >"$result_file" 2>&1
             panel_output "$result_file"
 
             if systemctl is-active --quiet "$UNIT"; then
-              if panel_confirm "API Setup" \
-                "Restart openclaw-gateway.service now to apply the new model configuration?" yes; then
+              if panel_confirm "API 配置" \
+                "是否立即重启 openclaw-gateway.service 以应用新的模型配置？" yes; then
                 panel_do_restart
               fi
             fi
@@ -1671,70 +1671,70 @@ jobs:
           panel_configure() {
             local rc=0
             clear 2>/dev/null || true
-            printf 'Running: openclaw configure (finish the wizard, or press Ctrl-C to return to the panel)\n\n'
+            printf '正在运行：openclaw configure（完成向导，或按 Ctrl-C 返回面板）\n\n'
             run_openclaw "$OPENCLAW_BIN" configure || rc=$?
             if [ "$rc" -eq 0 ]; then
-              if panel_confirm "Configuration complete" \
-                "Restart the Gateway now to apply the configuration changes?" yes; then
+              if panel_confirm "配置完成" \
+                "是否立即重启 Gateway 以应用配置更改？" yes; then
                 panel_do_restart
               fi
             else
-              panel_msg "Configure" \
-                "openclaw configure exited with status $rc. Review the output above or use Doctor / Logs in the panel."
+              panel_msg "配置向导" \
+                "openclaw configure 退出状态 $rc。请检查上方输出，或使用面板中的 健康诊断 / 日志。"
             fi
           }
 
           panel_onboard() {
             local rc=0
             clear 2>/dev/null || true
-            printf 'Running: openclaw onboard (finish onboarding, or press Ctrl-C to return to the panel)\n\n'
+            printf '正在运行：openclaw onboard（完成引导，或按 Ctrl-C 返回面板）\n\n'
             run_openclaw "$OPENCLAW_BIN" onboard || rc=$?
             if [ "$rc" -eq 0 ]; then
-              if panel_confirm "Onboarding complete" \
-                "Restart the Gateway now to apply the onboarding changes?" yes; then
+              if panel_confirm "初始引导完成" \
+                "是否立即重启 Gateway 以应用引导更改？" yes; then
                 panel_do_restart
               fi
             else
-              panel_msg "Onboard" \
-                "openclaw onboard exited with status $rc. Review the output above."
+              panel_msg "初始引导" \
+                "openclaw onboard 退出状态 $rc。请检查上方输出。"
             fi
           }
 
           panel_doctor_menu() {
             local choice file rc
             while :; do
-              if ! choice="$(panel_menu "OpenClaw Doctor" \
-                "Run read-only diagnostics or the interactive doctor" \
-                Report "Run a read-only advisory report (doctor --json)" \
-                Interactive "Run interactive doctor (prompts before repairs)" \
-                Back "Return to the main menu")"; then
+              if ! choice="$(panel_menu "OpenClaw 健康诊断" \
+                "运行只读诊断或交互式诊断" \
+                "诊断报告" "运行只读诊断报告（doctor --json）" \
+                "交互式诊断" "运行交互式诊断（修复前会先询问）" \
+                "返回" "返回主菜单")"; then
                 return 0
               fi
               case "$choice" in
-                Report)
+                "诊断报告")
                   file="$panel_tmp/doctor.json"
                   rc=0
                   run_openclaw "$OPENCLAW_BIN" doctor --json >"$file" 2>&1 || rc=$?
                   if [ "$rc" -ne 0 ]; then
-                    printf '\n[panel] openclaw doctor --json exited with status %s\n' "$rc" >>"$file"
+                    printf '\n[panel] openclaw doctor --json 退出状态：%s\n' "$rc" >>"$file"
                   fi
                   if [ -s "$file" ]; then
                     panel_output "$file"
                   else
-                    panel_msg "Doctor" "Doctor produced no output (exit $rc)."
+                    panel_msg "健康诊断" "诊断没有产生任何输出（退出状态 $rc）。"
                   fi
                   ;;
-                Interactive)
+                "交互式诊断")
                   rc=0
                   clear 2>/dev/null || true
-                  printf 'Running: openclaw doctor (follow prompts, or press Ctrl-C to return to the panel)\n\n'
+                  printf '正在运行：openclaw doctor（按提示操作，或按 Ctrl-C 返回面板）\n\n'
                   run_openclaw "$OPENCLAW_BIN" doctor || rc=$?
                   if [ "$rc" -ne 0 ]; then
-                    panel_msg "Doctor" \
-                      "openclaw doctor exited with status $rc. Review the output above."
+                    panel_msg "健康诊断" \
+                      "openclaw doctor 退出状态 $rc。请检查上方输出。"
                   fi
                   ;;
-                Back)
+                "返回")
                   return 0
                   ;;
               esac
@@ -1743,11 +1743,11 @@ jobs:
 
           panel_backup() {
             local log="$panel_tmp/backup.log" rc=0
-            whiptail --title "Backing Up OpenClaw" \
+            whiptail --title "正在备份 OpenClaw" \
               --backtitle "OpenClaw Debian 13 LXC" \
-              --infobox "Creating and verifying a state backup in $BACKUP_DIR..." 8 70 || true
+              --infobox "正在 $BACKUP_DIR 创建并校验状态备份..." 8 70 || true
             if ! install -d -o root -g root -m 0700 "$BACKUP_DIR"; then
-              panel_msg "Backup" "Could not create backup directory $BACKUP_DIR."
+              panel_msg "备份" "无法创建备份目录 $BACKUP_DIR。"
               return 0
             fi
             run_openclaw "$OPENCLAW_BIN" backup create --output "$BACKUP_DIR" --verify \
@@ -1756,90 +1756,98 @@ jobs:
               {
                 cat "$log"
                 echo
-                echo "Backups in $BACKUP_DIR:"
+                echo "备份目录 $BACKUP_DIR 中的文件："
                 ls -lh "$BACKUP_DIR" 2>/dev/null || true
               } >"$log.full" 2>&1
               panel_output "$log.full"
             else
-              printf '\n[panel] backup create exited with status %s\n' "$rc" >>"$log"
+              printf '\n[panel] backup create 退出状态：%s\n' "$rc" >>"$log"
               panel_output "$log"
             fi
           }
 
           panel_update() {
             local target log version rc=0
-            if ! target="$(panel_input "Update OpenClaw" \
-              "Enter 'latest' or an exact version to install:" "latest")"; then
+            if ! target="$(panel_input "更新 OpenClaw" \
+              "请输入 'latest' 或要安装的精确版本号：" "latest")"; then
               return 0
             fi
             target="$(panel_trim "$target")"
             [ -n "$target" ] || target="latest"
             if [ "$target" != "latest" ] && \
               [[ ! "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-              panel_msg "Update OpenClaw" \
-                "Invalid version '$target'. Enter 'latest' or an exact version such as 2026.12.16."
+              panel_msg "更新 OpenClaw" \
+                "版本 '$target' 无效。请输入 'latest' 或精确版本号，例如 2026.12.16。"
               return 0
             fi
-            if ! panel_confirm "Update OpenClaw" \
-              "Update OpenClaw to '$target'? A verified backup is created first; the Gateway restarts during the update and rolls back if the new version is not ready." \
+            if ! panel_confirm "更新 OpenClaw" \
+              "确定将 OpenClaw 更新到 '$target' 吗？会先创建并校验备份；更新期间 Gateway 将重启，如果新版本未就绪会自动回滚。" \
               no; then
               return 0
             fi
             log="$panel_tmp/update.log"
             : >"$log"
             clear 2>/dev/null || true
-            printf 'Updating OpenClaw to %s...\n\n' "$target"
+            printf '正在更新 OpenClaw 到 %s...\n\n' "$target"
             if ( update_openclaw "$target" ) 2>&1 | tee "$log"; then
-              version="$(installed_version 2>/dev/null || printf 'unknown')"
-              panel_msg "Update complete" \
-                "OpenClaw update to '$target' finished. Installed version: $version."
+              version="$(installed_version 2>/dev/null || printf '未知')"
+              panel_msg "更新完成" \
+                "OpenClaw 已更新到 '$target'。当前安装版本：$version。"
             else
               rc=$?
-              printf '\n[panel] update exited with status %s\n' "$rc" >>"$log"
+              printf '\n[panel] update 退出状态：%s\n' "$rc" >>"$log"
               panel_output "$log"
             fi
           }
 
           panel_loop() {
-            local choice gateway_state ipv4
+            local choice gateway_state gateway_label ipv4
             while :; do
               gateway_state="$(systemctl is-active "$UNIT" 2>/dev/null || true)"
               ipv4="$(get_ipv4 2>/dev/null || true)"
-              if ! choice="$(panel_menu "OpenClaw Management Panel" \
-                "OpenClaw $(installed_version)  |  Gateway: ${gateway_state:-unknown}  |  IPv4: ${ipv4:-none}" \
-                Status "Versions, network policy, service, probes, config and logs" \
-                Info "Control UI URL, Gateway token and first-login help" \
-                Dashboard "Generate a one-time owner pairing URL (valid 10 minutes)" \
-                Start "Start openclaw-gateway.service and wait for readiness" \
-                Stop "Stop openclaw-gateway.service" \
-                Restart "Restart openclaw-gateway.service and wait for readiness" \
-                Logs "Follow Gateway logs (Ctrl-C returns to this panel)" \
-                Devices "List, review, approve, reject, remove or rename devices" \
-                Configure "Configure models, API keys and browser settings" \
-                API "Advanced one-click API setup (test, backup and rollback)" \
-                Onboard "Run interactive onboarding" \
-                Doctor "Run health diagnostics (JSON report or interactive)" \
-                Backup "Create a verified state backup in $BACKUP_DIR" \
-                Update "Update OpenClaw with verified backup and rollback" \
-                Exit "Leave the management panel")"; then
+              case "$gateway_state" in
+                active) gateway_label="运行中" ;;
+                inactive) gateway_label="已停止" ;;
+                failed) gateway_label="失败" ;;
+                activating | deactivating | reloading) gateway_label="状态切换中" ;;
+                "") gateway_label="未知" ;;
+                *) gateway_label="$gateway_state" ;;
+              esac
+              if ! choice="$(panel_menu "OpenClaw 管理面板" \
+                "OpenClaw $(installed_version)  |  Gateway: ${gateway_label}  |  IPv4: ${ipv4:-无}" \
+                "状态" "版本、网络策略、服务状态、健康探测、配置与日志" \
+                "信息" "Control UI 地址、Gateway token 与首次登录说明" \
+                "控制台" "生成一次性所有者配对 URL（10 分钟内有效）" \
+                "启动" "启动 openclaw-gateway.service 并等待就绪" \
+                "停止" "停止 openclaw-gateway.service" \
+                "重启" "重启 openclaw-gateway.service 并等待就绪" \
+                "日志" "实时查看 Gateway 日志（Ctrl-C 返回面板）" \
+                "设备" "列出、预览、批准、拒绝、移除或重命名设备" \
+                "配置向导" "配置模型、API Key 和浏览器设置" \
+                "API 配置" "高级一键配置 API（连通性测试、备份与回滚）" \
+                "初始引导" "运行交互式初始引导" \
+                "健康诊断" "运行健康诊断（JSON 报告或交互式）" \
+                "备份" "在 $BACKUP_DIR 创建并校验状态备份" \
+                "更新" "更新 OpenClaw（自动备份并在失败时回滚）" \
+                "退出" "退出管理面板")"; then
                 break
               fi
               case "$choice" in
-                Status) panel_status ;;
-                Info) panel_info ;;
-                Dashboard) panel_dashboard ;;
-                Start) panel_start ;;
-                Stop) panel_stop ;;
-                Restart) panel_restart ;;
-                Logs) panel_logs ;;
-                Devices) panel_devices_menu ;;
-                Configure) panel_configure ;;
-                API) panel_api_setup ;;
-                Onboard) panel_onboard ;;
-                Doctor) panel_doctor_menu ;;
-                Backup) panel_backup ;;
-                Update) panel_update ;;
-                Exit) break ;;
+                "状态") panel_status ;;
+                "信息") panel_info ;;
+                "控制台") panel_dashboard ;;
+                "启动") panel_start ;;
+                "停止") panel_stop ;;
+                "重启") panel_restart ;;
+                "日志") panel_logs ;;
+                "设备") panel_devices_menu ;;
+                "配置向导") panel_configure ;;
+                "API 配置") panel_api_setup ;;
+                "初始引导") panel_onboard ;;
+                "健康诊断") panel_doctor_menu ;;
+                "备份") panel_backup ;;
+                "更新") panel_update ;;
+                "退出") break ;;
                 *) break ;;
               esac
             done
@@ -1849,14 +1857,16 @@ jobs:
             require_root
             require_openclaw
             if [ ! -t 0 ] || [ ! -t 1 ]; then
-              die "clawm requires an interactive terminal; use 'pct enter <CTID>' or SSH into the container"
+              die "clawm 需要交互式终端；请使用 'pct enter <CTID>' 或 SSH 登录容器"
             fi
             if ! command -v whiptail >/dev/null 2>&1; then
-              die "the interactive management panel requires whiptail"
+              die "交互式管理面板需要 whiptail"
             fi
             case "${TERM:-}" in
               "" | dumb) export TERM=xterm-256color ;;
             esac
+            export LANG=C.UTF-8
+            export LC_ALL=C.UTF-8
             panel_tmp="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-panel.XXXXXX")"
             chmod 700 "$panel_tmp"
             trap 'panel_cleanup' EXIT
@@ -1873,30 +1883,30 @@ jobs:
 
           usage() {
             cat <<'USAGE'
-          OpenClaw Debian 13 LXC manager
+          OpenClaw Debian 13 LXC 管理器
 
-          Usage: openclaw-manager <command> [args]
+          用法：openclaw-manager <命令> [参数]
 
-            panel                  interactive management panel (installed shortcut: clawm)
-            firstboot              initialize token/config marker (systemd oneshot)
-            info                   show URL, token and common commands
-            status                 versions, service, probes, config and logs
-            token                  print the Gateway token
-            start | stop | restart manage openclaw-gateway.service
-            logs                   follow Gateway journal output
-            dashboard              print a one-time Control UI pairing URL
-            devices [args...]      run 'openclaw devices' (list/approve/reject/remove/rename)
-            configure              run 'openclaw configure' interactively
-            onboard                run 'openclaw onboard' interactively
-            doctor [args...]       run 'openclaw doctor' as root
-            backup                 create a verified state backup
-            update [version]       update OpenClaw (latest if omitted), with rollback
-            version                print the installed OpenClaw version
-            template-reset         build only: remove instance state before packing
-            smoke-test             build only: isolated Gateway + Chromium probe test
+            panel                  打开交互式管理面板（已安装快捷命令：clawm）
+            firstboot              初始化 token 和配置标记（systemd oneshot 使用）
+            info                   显示 URL、token 和常用命令
+            status                 显示版本、服务、探测、配置和日志
+            token                  输出 Gateway token
+            start | stop | restart 管理 openclaw-gateway.service
+            logs                   实时跟踪 Gateway 日志
+            dashboard              输出一次性 Control UI 配对 URL
+            devices [参数...]      运行 'openclaw devices'（list/approve/reject/remove/rename）
+            configure              交互式运行 'openclaw configure'
+            onboard                交互式运行 'openclaw onboard'
+            doctor [参数...]       以 root 身份运行 'openclaw doctor'
+            backup                 创建并校验状态备份
+            update [版本号]        更新 OpenClaw（省略则为 latest），失败时回滚
+            version                输出已安装的 OpenClaw 版本
+            template-reset         仅构建使用：打包前清除实例状态
+            smoke-test             仅构建使用：隔离的 Gateway + Chromium 冒烟测试
 
-          Installed user shortcut: /usr/local/bin/clawm (opens the interactive panel).
-          Internal commands are for the systemd units, build steps and root diagnostics only.
+          已安装用户快捷命令：/usr/local/bin/clawm（打开交互式管理面板）。
+          内部命令仅供 systemd 单元、构建步骤和 root 诊断使用。
           USAGE
           }
 
@@ -1932,13 +1942,13 @@ jobs:
               start)
                 require_root
                 systemctl start "$UNIT"
-                wait_ready 180 || die "Gateway did not become ready"
-                log "Gateway started"
+                wait_ready 180 || die "Gateway 未能在规定时间内就绪"
+                log "Gateway 已启动"
                 ;;
               stop)
                 require_root
                 systemctl stop "$UNIT"
-                log "Gateway stopped"
+                log "Gateway 已停止"
                 ;;
               restart)
                 require_root
@@ -2381,8 +2391,8 @@ jobs:
 
           cat >/etc/motd <<'MOTD'
           OpenClaw Debian 13 LXC
-            clawm  open the interactive management panel
-                   (status, API setup, devices, backup and update)
+            clawm  打开交互式中文管理面板
+                   （状态、API 配置、设备、备份与更新）
           MOTD
           chmod 644 /etc/motd
 
@@ -2765,8 +2775,8 @@ jobs:
           \`noSandbox: true\` (required because the Gateway runs as root). No model API
           key, Gateway token, device identity or SQLite state is baked into the image.
           The Gateway token is generated on first boot in \`/root/.openclaw/.env\`.
-          Run \`clawm\` inside the container to open the English-only whiptail
-          interactive management panel (status, access info, dashboard pairing,
+          Run \`clawm\` inside the container to open the Simplified Chinese
+          \`whiptail\` interactive management panel (status, access info, dashboard pairing,
           service control, logs, devices, configure, advanced API setup, onboard,
           doctor, backup and update). \`clawm\` is the only user shortcut installed by
           this template.
@@ -2820,7 +2830,7 @@ jobs:
 
           All three \`disable_ipv6\` values must print \`1\`, every \`accept_ra\`,
           \`autoconf\` and \`router_solicitations\` value must print \`0\`, and \`ip -6\`
-          should show no addresses. \`clawm\` -> Status also prints the live network
+          should show no addresses. \`clawm\` -> 状态 (Status) also prints the live network
           policy values.
 
           ## Included software
@@ -2854,8 +2864,8 @@ jobs:
 
           ## First login
 
-          \`clawm\` -> Info (or \`pct exec 100 -- cat /root/openclaw-info.txt\`) prints
-          the Control UI URL and the Gateway token. Open
+          \`clawm\` -> 信息 (Info), or \`pct exec 100 -- cat /root/openclaw-info.txt\`,
+          prints the Control UI URL and the Gateway token. Open
           \`http://<container-ip>:18789\` and enter the token. If the browser asks for
           device pairing, approve it on the container:
 
@@ -2864,8 +2874,8 @@ jobs:
           pct exec 100 -- openclaw devices approve <REQUEST_ID>
           \`\`\`
 
-          You can also use \`clawm\` -> Devices to list, preview, approve, reject,
-          remove or rename devices. On the Gateway host, \`clawm\` -> Dashboard prints
+          You can also use \`clawm\` -> 设备 (Devices) to list, preview, approve, reject,
+          remove or rename devices. On the Gateway host, \`clawm\` -> 控制台 (Dashboard) prints
           a one-time owner pairing URL (valid for 10 minutes).
 
           ## Management panel
@@ -2879,29 +2889,31 @@ jobs:
           \`\`\`
 
           \`clawm\` is the only user shortcut installed by this template and opens the
-          English-only \`whiptail\`-based OpenClaw management panel. It requires root
-          plus an interactive TTY (\`pct enter\` or SSH). Without a TTY it exits with
+          Simplified Chinese \`whiptail\`-based OpenClaw management panel. It
+          requires root plus an interactive TTY (\`pct enter\` or SSH). Without a TTY it exits with
           an error explaining how to get an interactive shell. The main menu
           provides:
 
-          - Status: versions, network policy, Gateway service, probes, config and logs
-          - Info: Control UI URL, Gateway token and first-login help
-          - Dashboard: one-time owner pairing URL (valid for 10 minutes)
-          - Start / Stop / Restart: Gateway control with \`/readyz\` readiness wait
-          - Logs: follow \`openclaw-gateway.service\` logs (Ctrl-C returns to the panel)
-          - Devices: list/preview/approve/reject requests; remove or rename devices
-          - Configure / Onboard: interactive wizards, then offer a Gateway restart
-          - API: advanced one-click provider setup: custom Provider ID, Base URL,
+          - 状态 (Status): versions, network policy, Gateway service, probes, config and logs
+          - 信息 (Info): Control UI URL, Gateway token and first-login help
+          - 控制台 (Dashboard): one-time owner pairing URL (valid for 10 minutes)
+          - 启动 / 停止 / 重启 (Start / Stop / Restart): Gateway control with \`/readyz\` readiness wait
+          - 日志 (Logs): follow \`openclaw-gateway.service\` logs (Ctrl-C returns to the panel)
+          - 设备 (Devices): list/preview/approve/reject requests; remove or rename devices
+          - 配置向导 / 初始引导 (Configure / Onboard): interactive wizards, then offer a Gateway restart
+          - API 配置 (API): advanced one-click provider setup: custom Provider ID, Base URL,
             model ID, reasoning flag, hidden API key entry (leave blank to keep the
             saved key), connectivity test with option to continue on failure,
             backup to \`/var/backups/openclaw\`, config validation with rollback and
             an optional Gateway restart
-          - Doctor: read-only JSON report or interactive doctor
-          - Backup: create and verify a state backup in \`/var/backups/openclaw\`
-          - Update: latest or exact version, with verified backup and rollback
-          - Exit: leave the panel
+          - 健康诊断 (Doctor): read-only JSON report or interactive doctor
+          - 备份 (Backup): create and verify a state backup in \`/var/backups/openclaw\`
+          - 更新 (Update): latest or exact version, with verified backup and rollback
+          - 退出 (Exit): leave the panel
 
-          The panel UI and all output are in English. Use arrow keys and Enter;
+          The panel UI and all output are in Simplified Chinese; technical
+          identifiers such as \`openclaw-gateway.service\`, \`Control UI\`, JSON keys
+          and HTTP status codes remain in their original form. Use arrow keys and Enter;
           Esc/Cancel returns to the parent menu (or exits from the main menu).
           Command output is printed directly to the terminal like \`cat\`; press Enter
           to return to the panel. No pager or editor is opened. Ctrl-C interrupts an
@@ -2916,15 +2928,15 @@ jobs:
           clawm
           \`\`\`
 
-          Use \`clawm\` -> API for the advanced one-click provider setup. The API key
+          Use \`clawm\` -> API 配置 (API) for the advanced one-click provider setup. The API key
           is stored only in \`/root/.openclaw/.env\` (mode 0600), while
           \`/root/.openclaw/openclaw.json\` keeps only a \`\${VAR}\` environment
           reference. The panel tests the endpoint, backs up the previous config and
           \`.env\` to \`/var/backups/openclaw\`, validates the configuration with
           \`openclaw config validate\` (trying \`openai-completions\` then
           \`openai-responses\`), and restores the backups if validation fails. Use
-          \`clawm\` -> Configure to run the interactive \`openclaw configure\` wizard,
-          then \`clawm\` -> Restart to apply changes.
+          \`clawm\` -> 配置向导 (Configure) to run the interactive \`openclaw configure\` wizard,
+          then \`clawm\` -> 重启 (Restart) to apply changes.
 
           You can also run \`openclaw configure\` directly in the container as root with
           state and config in \`/root/.openclaw\`.
@@ -2946,7 +2958,7 @@ jobs:
           ## Operations
 
           \`\`\`bash
-          clawm                                      # English interactive management panel
+          clawm                                      # Chinese interactive management panel
           apt-get update && apt-get install --only-upgrade nodejs   # Node 24.x updates
           \`\`\`
 
@@ -2960,7 +2972,7 @@ jobs:
           This template does not ship separate policy/approvals switching shortcuts.
           Change permission modes with
           \`openclaw config set tools.exec.mode <mode>\` followed by \`clawm\` ->
-          Restart, or use the Control UI session permission picker.
+          重启 (Restart), or use the Control UI session permission picker.
 
           The unit follows the documented Linux service policy: \`Restart=always\`,
           \`RestartPreventExitStatus=78\`, \`TimeoutStopSec=330\`, \`KillMode=mixed\`,
@@ -2988,7 +3000,7 @@ jobs:
             (18800-18899) to untrusted networks.
           - The shipped config uses \`tools.exec.mode: "auto"\` (the documented recommended
             default). Change it with \`openclaw config set tools.exec.mode <mode>\`
-            followed by \`clawm\` -> Restart, or use the Control UI permission picker.
+            followed by \`clawm\` -> 重启 (Restart), or use the Control UI permission picker.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
